@@ -6,6 +6,7 @@ export interface IncidentRouterDeps {
   store: IncidentStore;
   broadcastEvent: (incidentId: string, event: PublicIncidentEvent) => void;
   closeRoom: (incidentId: string) => void;
+  bugEndKeepsAccess?: boolean;
 }
 
 function extractToken(req: Request): unknown {
@@ -132,7 +133,9 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
         sessionId,
       });
       deps.broadcastEvent(req.params.incidentId, result.event);
-      deps.closeRoom(req.params.incidentId);
+      if (!deps.bugEndKeepsAccess) {
+        deps.closeRoom(req.params.incidentId);
+      }
       res.json({ incident: result.incident });
     } catch (err) {
       handleError(res, err);

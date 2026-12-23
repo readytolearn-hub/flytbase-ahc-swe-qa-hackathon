@@ -12,6 +12,7 @@ const { httpServer, sim, video } = createApp({
   videoSampleFiles: config.videoSampleFiles,
   incidentDataDir: config.incidentDataDir,
   bugDuplicateJoin: config.bugDuplicateJoin,
+  bugEndKeepsAccess: config.bugEndKeepsAccess,
 });
 
 httpServer.listen(config.port, () => {

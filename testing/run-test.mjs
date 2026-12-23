@@ -1,0 +1,225 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+
+const BASE_URL = process.env.COCKPIT_URL ?? 'http://localhost:4010';
+const API_URL = process.env.API_URL ?? 'http://localhost:4000';
+const TIMEOUT = 10000;
+
+const rootDir = dirname(fileURLToPath(import.meta.url));
+const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+const reportDir = join(rootDir, 'reports', timestamp);
+mkdirSync(reportDir, { recursive: true });
+
+async function getParticipants(page) {
+  const names = await page.locator('.incident-participants ul.device-list li .device-name').allInnerTexts();
+  return names.map((n) => n.replace(/\s*\(You\)$/, '').trim());
+}
+
+async function assertInvariants(pages, expectedNames, step, record) {
+  for (const [label, page] of pages) {
+    record(step, `Context ${label} has participants ${JSON.stringify(expectedNames)} with no duplicates`, 'pending');
+    await expect
+      .poll(async () => getParticipants(page), {
+        timeout: TIMEOUT,
+        message: `Context ${label} participant list mismatch`,
+      })
+      .toEqual(expectedNames);
+
+    const actual = await getParticipants(page);
+    if (new Set(actual).size !== actual.length) {
+      record(step, `unique participants in Context ${label}`, actual);
+      throw new Error(`Duplicate participant in Context ${label}: ${JSON.stringify(actual)}`);
+    }
+
+    record(step, `Context ${label} SVG participant markers === ${expectedNames.length}`, 'pending');
+    await expect
+      .poll(async () => page.locator('.incident-svg circle').count(), {
+        timeout: TIMEOUT,
+        message: `Context ${label} SVG participant marker count mismatch`,
+      })
+      .toBe(expectedNames.length);
+
+    record(step, `Context ${label} SVG drone markers === legend drone count`, 'pending');
+    await expect
+      .poll(
+        async () => {
+          const legendCount = await page.locator('.incident-drone-list li').count();
+          const polygonCount = await page.locator('.incident-svg polygon').count();
+          const svgDroneCount = Math.max(0, polygonCount - 1);
+          return svgDroneCount === legendCount;
+        },
+        {
+          timeout: TIMEOUT,
+          message: `Context ${label} drone marker count does not match legend`,
+        },
+      )
+      .toBe(true);
+  }
+}
+
+async function main() {
+  const browser = await chromium.launch();
+  const contextA = await browser.newContext();
+  const contextB = await browser.newContext();
+  const contextC = await browser.newContext();
+
+  await contextA.tracing.start({ screenshots: true, snapshots: true });
+  await contextB.tracing.start({ screenshots: true, snapshots: true });
+  await contextC.tracing.start({ screenshots: true, snapshots: true });
+
+  const pageA = await contextA.newPage();
+  const pageB = await contextB.newPage();
+  const pageC = await contextC.newPage();
+
+  const last = { step: 'init', expected: '', seen: '' };
+  const record = (step, expected, seen) => {
+    last.step = step;
+    last.expected = String(expected);
+    last.seen = typeof seen === 'string' ? seen : JSON.stringify(seen);
+  };
+
+  try {
+    const incidentName = `QA Incident ${timestamp}`;
+
+    // 1. Context A (owner) creates an incident and opens the invite link
+    record('create-incident', 'invite link rendered', 'navigating to /incident/new');
+    await pageA.goto(`${BASE_URL}/incident/new`);
+    await pageA.getByLabel('Incident name').fill(incidentName);
+    await pageA.getByLabel(/Your display name/i).fill('Alice');
+    await pageA.getByRole('button', { name: 'Create Incident' }).click();
+
+    const inviteCode = pageA.locator('.incident-invite-code');
+    await expect(inviteCode).toBeVisible({ timeout: TIMEOUT });
+    const invitePath = (await inviteCode.innerText()).trim();
+    const inviteUrl = `${BASE_URL}${invitePath}`;
+
+    await pageA.getByRole('link', { name: /Open incident/i }).click();
+    await expect(pageA.getByRole('heading', { name: incidentName })).toBeVisible({ timeout: TIMEOUT });
+
+    // 2. Context B opens link, enters name, double-clicks Join quickly (with slow-network route), then refreshes
+    record('double-click-join-B', 'Bob joins once and survives refresh', 'opening invite in Context B');
+    await pageB.route('**/api/incidents/*/join', async (route) => {
+      await new Promise((r) => setTimeout(r, 600));
+      await route.continue();
+    });
+    await pageB.goto(inviteUrl);
+    await pageB.getByLabel('Display name').fill('Bob');
+    await pageB.getByRole('button', { name: 'Join Incident' }).dblclick();
+    await expect(pageB.getByRole('button', { name: 'Leave' })).toBeVisible({ timeout: TIMEOUT });
+    await pageB.unroute('**/api/incidents/*/join');
+
+    await pageB.reload();
+    await expect(pageB.getByRole('heading', { name: incidentName })).toBeVisible({ timeout: TIMEOUT });
+    await assertInvariants(
+      [
+        ['A', pageA],
+        ['B', pageB],
+      ],
+      ['Alice', 'Bob'],
+      'after-B-join-refresh',
+      record,
+    );
+
+    // 3. Context C joins via the same link with another name
+    record('join-C', 'Charlie joins and all 3 contexts match', 'opening invite in Context C');
+    await pageC.goto(inviteUrl);
+    await pageC.getByLabel('Display name').fill('Charlie');
+    await pageC.getByRole('button', { name: 'Join Incident' }).click();
+    await expect(pageC.getByRole('button', { name: 'Leave' })).toBeVisible({ timeout: TIMEOUT });
+
+    await assertInvariants(
+      [
+        ['A', pageA],
+        ['B', pageB],
+        ['C', pageC],
+      ],
+      ['Alice', 'Bob', 'Charlie'],
+      'after-C-join',
+      record,
+    );
+
+    // 4. Owner ends incident; Context C reloads and tries to join with a new name
+    record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
+    await pageA.getByRole('button', { name: 'End Incident' }).click();
+    await expect(pageA.getByText('This incident has ended. Joins and actions are disabled.')).toBeVisible({
+      timeout: TIMEOUT,
+    });
+
+    record('reload-C-after-end', 'Context C shows ended state and hides Join', 'reloading Context C');
+    await pageC.reload();
+    await expect(pageC.getByText('This incident has ended. Joins and actions are disabled.')).toBeVisible({
+      timeout: TIMEOUT,
+    });
+    await expect(pageC.getByRole('button', { name: 'Join Incident' })).toBeHidden({ timeout: TIMEOUT });
+
+    record('post-end-join-rejected', 'join rejected (HTTP 4xx) after incident end', 'sending join request');
+    const urlObj = new URL(inviteUrl);
+    const incidentId = urlObj.pathname.split('/').pop();
+    const token = urlObj.searchParams.get('token');
+    const joinRes = await pageC.evaluate(
+      async ({ apiUrl, incidentId, token }) => {
+        const res = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/join`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            displayName: 'Dave',
+            sessionId: `post-end-${Date.now()}`,
+          }),
+        });
+        return { ok: res.ok, status: res.status };
+      },
+      { apiUrl: API_URL, incidentId, token },
+    );
+
+    if (joinRes.ok) {
+      record('post-end-join-rejected', 'HTTP 409 / !ok', `${joinRes.status} (allowed)`);
+      throw new Error(`Expected post-end join to be rejected, but got status ${joinRes.status}`);
+    }
+
+    const finalNamesC = await getParticipants(pageC);
+    if (finalNamesC.includes('Dave')) {
+      record('post-end-join-rejected', 'Dave absent from participant list', finalNamesC);
+      throw new Error(`Dave appeared in participant list after end: ${JSON.stringify(finalNamesC)}`);
+    }
+
+    await contextA.tracing.stop();
+    await contextB.tracing.stop();
+    await contextC.tracing.stop();
+
+    writeFileSync(
+      join(reportDir, 'report.json'),
+      JSON.stringify({ status: 'PASS', timestamp }, null, 2),
+      'utf8',
+    );
+    console.log('PASS');
+  } catch (err) {
+    await Promise.allSettled([
+      pageA.screenshot({ path: join(reportDir, 'context-a.png'), fullPage: true }),
+      pageB.screenshot({ path: join(reportDir, 'context-b.png'), fullPage: true }),
+      pageC.screenshot({ path: join(reportDir, 'context-c.png'), fullPage: true }),
+      contextA.tracing.stop({ path: join(reportDir, 'trace-a.zip') }),
+      contextB.tracing.stop({ path: join(reportDir, 'trace-b.zip') }),
+      contextC.tracing.stop({ path: join(reportDir, 'trace-c.zip') }),
+    ]);
+
+    const report = {
+      status: 'FAIL',
+      timestamp,
+      step: last.step,
+      expected: last.expected,
+      seen: last.seen,
+      error: (err instanceof Error ? err.message : String(err)),
+    };
+    writeFileSync(join(reportDir, 'report.json'), JSON.stringify(report, null, 2), 'utf8');
+    console.error(`FAIL [${report.step}]: ${report.error}`);
+    console.error(`Report saved to: ${reportDir}`);
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}
+
+main();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
@@ -220,6 +220,7 @@ export function IncidentPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [joining, setJoining] = useState(false);
+  const joiningRef = useRef(false);
   const [acting, setActing] = useState(false);
   const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null);
   const [participantId, setParticipantId] = useState<string | null>(() =>
@@ -298,7 +299,8 @@ export function IncidentPage() {
 
   async function handleJoin(e: FormEvent) {
     e.preventDefault();
-    if (!incidentId || joining) return;
+    if (!incidentId || (!config.bugDuplicateJoin && (joining || joiningRef.current))) return;
+    if (!config.bugDuplicateJoin) joiningRef.current = true;
     setActionError(null);
     setJoining(true);
     try {
@@ -314,6 +316,7 @@ export function IncidentPage() {
     } catch (err) {
       setActionError((err as Error).message);
     } finally {
+      joiningRef.current = false;
       setJoining(false);
     }
   }
@@ -546,7 +549,11 @@ export function IncidentPage() {
                     required
                   />
                 </label>
-                <button className="btn btn-primary" type="submit" disabled={joining || !displayName.trim()}>
+                <button
+                  className="btn btn-primary"
+                  type="submit"
+                  disabled={(!config.bugDuplicateJoin && joining) || !displayName.trim()}
+                >
                   {joining ? 'Joining…' : 'Join Incident'}
                 </button>
               </form>

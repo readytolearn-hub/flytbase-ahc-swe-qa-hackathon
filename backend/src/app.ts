@@ -24,6 +24,7 @@ export interface AppOptions {
   videoSampleFiles: string[];
   incidentDataDir?: string;
   bugDuplicateJoin?: boolean;
+  bugEndKeepsAccess?: boolean;
 }
 
 const backendRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,6 +39,7 @@ export function createApp(opts: AppOptions) {
   const incidents = new IncidentStore({
     dataDir: opts.incidentDataDir ?? defaultIncidentDataDir,
     bugDuplicateJoin: opts.bugDuplicateJoin,
+    bugEndKeepsAccess: opts.bugEndKeepsAccess,
   });
   const startedAt = Date.now();
   let simConnected = false;
@@ -109,6 +111,7 @@ export function createApp(opts: AppOptions) {
       store: incidents,
       broadcastEvent: hub.broadcastIncidentEvent,
       closeRoom: hub.closeIncidentRoom,
+      bugEndKeepsAccess: opts.bugEndKeepsAccess,
     }),
   );
 

@@ -68,6 +68,7 @@ export class IncidentError extends Error {
 export interface IncidentStoreOptions {
   dataDir: string;
   bugDuplicateJoin?: boolean;
+  bugEndKeepsAccess?: boolean;
 }
 
 function hashToken(token: string): string {
@@ -121,12 +122,14 @@ export function toPublicIncidentEvent(event: IncidentEvent): PublicIncidentEvent
 export class IncidentStore {
   private readonly logPath: string;
   private readonly bugDuplicateJoin: boolean;
+  private readonly bugEndKeepsAccess: boolean;
   private readonly incidents = new Map<string, StoredIncident>();
 
   constructor(opts: IncidentStoreOptions) {
     mkdirSync(opts.dataDir, { recursive: true });
     this.logPath = join(opts.dataDir, 'incidents.jsonl');
     this.bugDuplicateJoin = Boolean(opts.bugDuplicateJoin);
+    this.bugEndKeepsAccess = Boolean(opts.bugEndKeepsAccess);
     this.replayLog();
   }
 
@@ -328,7 +331,7 @@ export class IncidentStore {
     event: PublicIncidentEvent | null;
   } {
     const inc = this.requireAuthorized(params.incidentId, params.token);
-    if (inc.status === 'ended') {
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
       throw new IncidentError(409, 'incident has ended');
     }
     const displayName =
@@ -384,7 +387,7 @@ export class IncidentStore {
     event: PublicIncidentEvent;
   } {
     const inc = this.requireAuthorized(params.incidentId, params.token);
-    if (inc.status === 'ended') {
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
       throw new IncidentError(409, 'incident has ended');
     }
     const participantId =
@@ -427,7 +430,7 @@ export class IncidentStore {
     event: PublicIncidentEvent;
   } {
     const inc = this.requireAuthorized(params.incidentId, params.token);
-    if (inc.status === 'ended') {
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
       throw new IncidentError(409, 'incident has ended');
     }
     const location = parseLatLng(params.location);

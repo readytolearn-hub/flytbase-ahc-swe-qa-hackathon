@@ -21,4 +21,5 @@ export const config = {
   videoAutostart: (env.VIDEO_AUTOSTART ?? 'true') === 'true',
   incidentDataDir: env.INCIDENT_DATA_DIR ?? defaultDataDir,
   bugDuplicateJoin: (env.BUG_DUPLICATE_JOIN ?? 'false') === 'true',
+  bugEndKeepsAccess: (env.BUG_END_KEEPS_ACCESS ?? 'false') === 'true',
 };
