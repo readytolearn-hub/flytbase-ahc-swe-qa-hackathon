@@ -217,3 +217,137 @@ export interface ActiveFault {
   until: number | null;
   value?: number;
 }
+
+export type IncidentStatus = 'active' | 'ended';
+
+export type IncidentEventType = 'create' | 'join' | 'leave' | 'end';
+
+export interface IncidentParticipant {
+  participantId: string;
+  displayName: string;
+  isOwner: boolean;
+  joinedAt: number;
+}
+
+export interface Incident {
+  incidentId: string;
+  name: string;
+  status: IncidentStatus;
+  ownerParticipantId: string;
+  participants: IncidentParticipant[];
+  seq: number;
+  createdAt: number;
+  endedAt: number | null;
+}
+
+export interface IncidentEventBase {
+  incidentId: string;
+  seq: number;
+  type: IncidentEventType;
+  timestamp: number;
+}
+
+export type IncidentCreateEvent = IncidentEventBase & {
+  type: 'create';
+  payload: {
+    name: string;
+    inviteTokenHash: string;
+    owner: {
+      participantId: string;
+      sessionId: string;
+      displayName: string;
+    };
+  };
+};
+
+export type IncidentJoinEvent = IncidentEventBase & {
+  type: 'join';
+  payload: {
+    participantId: string;
+    sessionId: string;
+    displayName: string;
+  };
+};
+
+export type IncidentLeaveEvent = IncidentEventBase & {
+  type: 'leave';
+  payload: {
+    participantId: string;
+  };
+};
+
+export type IncidentEndEvent = IncidentEventBase & {
+  type: 'end';
+  payload: {
+    endedByParticipantId: string;
+  };
+};
+
+export type IncidentEvent =
+  | IncidentCreateEvent
+  | IncidentJoinEvent
+  | IncidentLeaveEvent
+  | IncidentEndEvent;
+
+export type PublicIncidentEvent =
+  | (IncidentEventBase & {
+      type: 'create';
+      payload: {
+        name: string;
+        owner: {
+          participantId: string;
+          displayName: string;
+        };
+      };
+    })
+  | (IncidentEventBase & {
+      type: 'join';
+      payload: {
+        participantId: string;
+        displayName: string;
+      };
+    })
+  | IncidentLeaveEvent
+  | IncidentEndEvent;
+
+export interface CreateIncidentRequest {
+  name: string;
+  displayName?: string;
+  sessionId: string;
+}
+
+export interface CreateIncidentResponse {
+  incident: Incident;
+  inviteToken: string;
+  participantId: string;
+  inviteLink: string;
+}
+
+export interface JoinIncidentRequest {
+  token: string;
+  displayName: string;
+  sessionId: string;
+}
+
+export interface JoinIncidentResponse {
+  incident: Incident;
+  participant: IncidentParticipant;
+}
+
+export interface LeaveIncidentRequest {
+  token: string;
+  participantId?: string;
+  sessionId?: string;
+}
+
+export interface EndIncidentRequest {
+  token: string;
+  participantId?: string;
+  sessionId?: string;
+}
+
+export const INCIDENT_SOCKET_EVENTS = {
+  SUBSCRIBE: 'incident:subscribe',
+  UNSUBSCRIBE: 'incident:unsubscribe',
+  EVENT: 'incident:event',
+} as const;

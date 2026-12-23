@@ -157,3 +157,27 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 }
 .video-state-reconnecting { color: var(--caution-30); }
 .video-state-live { color: var(--success-50); }
+
+/* Incident pages */
+.incident-shell { min-height: 100%; display: flex; flex-direction: column; }
+.incident-main { flex: 1; display: flex; justify-content: center; padding: 20px 16px; }
+.incident-card { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 16px; padding: 16px; align-self: flex-start; }
+.incident-card h1 { margin: 0; font-size: 18px; color: var(--text-1); }
+.incident-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.incident-form { display: flex; flex-direction: column; gap: 12px; }
+.incident-label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
+.incident-input { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--outline-secondary); background: var(--bg-level-2); color: var(--text-1); font: inherit; }
+.incident-input:focus { outline: none; border-color: var(--primary-100); }
+.incident-invite-box { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--outline-primary); }
+.incident-invite-code { display: block; word-break: break-all; padding: 8px; font-size: 12px; }
+.incident-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.incident-participants { display: flex; flex-direction: column; gap: 8px; }
+.incident-error { margin: 0; color: var(--error-50); font-size: 13px; }
+.incident-ended-banner { padding: 10px 12px; border-radius: 6px; background: var(--error-container); color: var(--error-50); font-size: 13px; }
+
+@media (max-width: 420px) {
+  .incident-main { padding: 12px; }
+  .incident-card { max-width: 100%; padding: 12px; }
+  .incident-actions { flex-direction: column; }
+  .incident-actions .btn { width: 100%; text-align: center; }
+}

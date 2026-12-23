@@ -1,6 +1,9 @@
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ORG_ID } from '@cockpit/protocol';
 
 const env = process.env;
+const defaultDataDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
 
 export const config = {
   port: Number(env.PORT ?? 4000),
@@ -16,4 +19,6 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   videoAutostart: (env.VIDEO_AUTOSTART ?? 'true') === 'true',
+  incidentDataDir: env.INCIDENT_DATA_DIR ?? defaultDataDir,
+  bugDuplicateJoin: (env.BUG_DUPLICATE_JOIN ?? 'false') === 'true',
 };

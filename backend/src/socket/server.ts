@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
-import { CLIENT_EVENTS, SIM_EVENTS } from '@cockpit/protocol';
-import type { Command, CommandAck, PublishMessage } from '@cockpit/protocol';
+import { CLIENT_EVENTS, INCIDENT_SOCKET_EVENTS, SIM_EVENTS } from '@cockpit/protocol';
+import type { Command, CommandAck, PublicIncidentEvent, PublishMessage } from '@cockpit/protocol';
 import type { RetainedStore } from './retained.js';
 import type { FaultController } from '../control/faults.js';
 
@@ -13,6 +13,7 @@ export interface SocketDeps {
   onSimStatus: (connected: boolean) => void;
   /** Set after construction so the controller can kick sockets through the hub. */
   faults?: () => FaultController | undefined;
+  verifyIncidentAccess?: (incidentId: string, token: unknown) => boolean;
 }
 
 export interface SocketHub {
@@ -20,6 +21,12 @@ export interface SocketHub {
   publish: (msg: PublishMessage) => void;
   kickClients: () => void;
   kickSimulator: () => void;
+  broadcastIncidentEvent: (incidentId: string, event: PublicIncidentEvent) => void;
+  closeIncidentRoom: (incidentId: string) => void;
+}
+
+export function incidentRoom(incidentId: string): string {
+  return `incident:${incidentId}`;
 }
 
 export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHub {
@@ -62,6 +69,31 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       }
       reply(await deps.onCommand(cmd));
     });
+
+    socket.on(
+      INCIDENT_SOCKET_EVENTS.SUBSCRIBE,
+      (
+        payload: { incidentId?: unknown; token?: unknown } | undefined,
+        ack?: (res: { ok: boolean; error?: string }) => void,
+      ) => {
+        const incidentId = payload?.incidentId;
+        if (typeof incidentId !== 'string' || !deps.verifyIncidentAccess?.(incidentId, payload?.token)) {
+          ack?.({ ok: false, error: 'unauthorized' });
+          return;
+        }
+        socket.join(incidentRoom(incidentId));
+        ack?.({ ok: true });
+      },
+    );
+
+    socket.on(
+      INCIDENT_SOCKET_EVENTS.UNSUBSCRIBE,
+      (payload: { incidentId?: unknown } | undefined) => {
+        if (typeof payload?.incidentId === 'string') {
+          socket.leave(incidentRoom(payload.incidentId));
+        }
+      },
+    );
   });
 
   const sim = io.of('/sim');
@@ -83,5 +115,11 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     publish,
     kickClients: () => io.of('/').disconnectSockets(true),
     kickSimulator: () => sim.disconnectSockets(true),
+    broadcastIncidentEvent: (incidentId: string, event: PublicIncidentEvent) => {
+      io.of('/').to(incidentRoom(incidentId)).emit(INCIDENT_SOCKET_EVENTS.EVENT, event);
+    },
+    closeIncidentRoom: (incidentId: string) => {
+      io.of('/').in(incidentRoom(incidentId)).socketsLeave(incidentRoom(incidentId));
+    },
   };
 }

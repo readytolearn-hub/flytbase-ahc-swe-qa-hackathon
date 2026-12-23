@@ -1,0 +1,404 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type {
+  Incident,
+  IncidentEvent,
+  IncidentParticipant,
+  PublicIncidentEvent,
+} from '@cockpit/protocol';
+
+interface StoredParticipant extends IncidentParticipant {
+  sessionId: string;
+}
+
+interface StoredIncident {
+  incidentId: string;
+  name: string;
+  status: 'active' | 'ended';
+  inviteTokenHash: string;
+  ownerParticipantId: string;
+  ownerSessionId: string;
+  participants: StoredParticipant[];
+  seq: number;
+  createdAt: number;
+  endedAt: number | null;
+}
+
+export class IncidentError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface IncidentStoreOptions {
+  dataDir: string;
+  bugDuplicateJoin?: boolean;
+}
+
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function toPublicIncidentEvent(event: IncidentEvent): PublicIncidentEvent {
+  switch (event.type) {
+    case 'create':
+      return {
+        incidentId: event.incidentId,
+        seq: event.seq,
+        type: 'create',
+        timestamp: event.timestamp,
+        payload: {
+          name: event.payload.name,
+          owner: {
+            participantId: event.payload.owner.participantId,
+            displayName: event.payload.owner.displayName,
+          },
+        },
+      };
+    case 'join':
+      return {
+        incidentId: event.incidentId,
+        seq: event.seq,
+        type: 'join',
+        timestamp: event.timestamp,
+        payload: {
+          participantId: event.payload.participantId,
+          displayName: event.payload.displayName,
+        },
+      };
+    case 'leave':
+    case 'end':
+      return event;
+  }
+}
+
+export class IncidentStore {
+  private readonly logPath: string;
+  private readonly bugDuplicateJoin: boolean;
+  private readonly incidents = new Map<string, StoredIncident>();
+
+  constructor(opts: IncidentStoreOptions) {
+    mkdirSync(opts.dataDir, { recursive: true });
+    this.logPath = join(opts.dataDir, 'incidents.jsonl');
+    this.bugDuplicateJoin = Boolean(opts.bugDuplicateJoin);
+    this.replayLog();
+  }
+
+  private replayLog(): void {
+    if (!existsSync(this.logPath)) return;
+    const raw = readFileSync(this.logPath, 'utf8');
+    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    for (let i = 0; i < lines.length; i++) {
+      let event: IncidentEvent;
+      try {
+        event = JSON.parse(lines[i]) as IncidentEvent;
+      } catch (err) {
+        if (i === lines.length - 1) {
+          console.warn(
+            `[incidents] skipping partial/corrupt last log line ${i + 1}: ${(err as Error).message}`,
+          );
+          continue;
+        }
+        throw err;
+      }
+      this.applyEvent(event);
+    }
+  }
+
+  private appendAndApply(event: IncidentEvent): void {
+    appendFileSync(this.logPath, `${JSON.stringify(event)}\n`, 'utf8');
+    this.applyEvent(event);
+  }
+
+  private applyEvent(event: IncidentEvent): void {
+    switch (event.type) {
+      case 'create': {
+        const owner: StoredParticipant = {
+          participantId: event.payload.owner.participantId,
+          sessionId: event.payload.owner.sessionId,
+          displayName: event.payload.owner.displayName,
+          isOwner: true,
+          joinedAt: event.timestamp,
+        };
+        this.incidents.set(event.incidentId, {
+          incidentId: event.incidentId,
+          name: event.payload.name,
+          status: 'active',
+          inviteTokenHash: event.payload.inviteTokenHash,
+          ownerParticipantId: owner.participantId,
+          ownerSessionId: owner.sessionId,
+          participants: [owner],
+          seq: event.seq,
+          createdAt: event.timestamp,
+          endedAt: null,
+        });
+        break;
+      }
+      case 'join': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        inc.participants.push({
+          participantId: event.payload.participantId,
+          sessionId: event.payload.sessionId,
+          displayName: event.payload.displayName,
+          isOwner: false,
+          joinedAt: event.timestamp,
+        });
+        break;
+      }
+      case 'leave': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        inc.participants = inc.participants.filter(
+          (p) => p.participantId !== event.payload.participantId,
+        );
+        break;
+      }
+      case 'end': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        inc.status = 'ended';
+        inc.endedAt = event.timestamp;
+        break;
+      }
+    }
+  }
+
+  private toPublicIncident(inc: StoredIncident): Incident {
+    return {
+      incidentId: inc.incidentId,
+      name: inc.name,
+      status: inc.status,
+      ownerParticipantId: inc.ownerParticipantId,
+      participants: inc.participants.map(({ sessionId: _s, ...p }) => p),
+      seq: inc.seq,
+      createdAt: inc.createdAt,
+      endedAt: inc.endedAt,
+    };
+  }
+
+  private requireAuthorized(incidentId: string, token: unknown): StoredIncident {
+    const inc = this.incidents.get(incidentId);
+    if (!inc) throw new IncidentError(404, 'incident not found');
+    if (typeof token !== 'string' || token.length === 0) {
+      throw new IncidentError(403, 'invalid or missing invite token');
+    }
+    if (!safeEqualHex(hashToken(token), inc.inviteTokenHash)) {
+      throw new IncidentError(403, 'invalid or missing invite token');
+    }
+    return inc;
+  }
+
+  verifyAccess(incidentId: string, token: unknown): boolean {
+    const inc = this.incidents.get(incidentId);
+    if (!inc || typeof token !== 'string' || token.length === 0) return false;
+    return safeEqualHex(hashToken(token), inc.inviteTokenHash);
+  }
+
+  get(incidentId: string, token: unknown): Incident {
+    const inc = this.requireAuthorized(incidentId, token);
+    return this.toPublicIncident(inc);
+  }
+
+  create(params: {
+    name: unknown;
+    displayName?: unknown;
+    sessionId: unknown;
+  }): {
+    incident: Incident;
+    inviteToken: string;
+    participantId: string;
+    event: PublicIncidentEvent;
+  } {
+    const name = typeof params.name === 'string' ? params.name.trim() : '';
+    if (!name) throw new IncidentError(400, 'incident name is required');
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    if (!sessionId) throw new IncidentError(400, 'sessionId is required');
+    const displayName =
+      typeof params.displayName === 'string' && params.displayName.trim().length > 0
+        ? params.displayName.trim()
+        : 'Owner';
+
+    const incidentId = `inc_${randomBytes(6).toString('hex')}`;
+    const inviteToken = randomBytes(24).toString('base64url'); // 192 bits
+    const participantId = `part_${randomBytes(6).toString('hex')}`;
+
+    const event: IncidentEvent = {
+      incidentId,
+      seq: 1,
+      type: 'create',
+      timestamp: Date.now(),
+      payload: {
+        name,
+        inviteTokenHash: hashToken(inviteToken),
+        owner: {
+          participantId,
+          sessionId,
+          displayName,
+        },
+      },
+    };
+
+    this.appendAndApply(event);
+    const inc = this.incidents.get(incidentId)!;
+    return {
+      incident: this.toPublicIncident(inc),
+      inviteToken,
+      participantId,
+      event: toPublicIncidentEvent(event),
+    };
+  }
+
+  join(params: {
+    incidentId: string;
+    token: unknown;
+    displayName: unknown;
+    sessionId: unknown;
+  }): {
+    incident: Incident;
+    participant: IncidentParticipant;
+    event: PublicIncidentEvent | null;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended') {
+      throw new IncidentError(409, 'incident has ended');
+    }
+    const displayName =
+      typeof params.displayName === 'string' ? params.displayName.trim() : '';
+    if (!displayName) throw new IncidentError(400, 'displayName is required');
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    if (!sessionId) throw new IncidentError(400, 'sessionId is required');
+
+    // Synchronous duplicate check + append (no await between check and log write).
+    if (!this.bugDuplicateJoin) {
+      const existing = inc.participants.find((p) => p.sessionId === sessionId);
+      if (existing) {
+        const { sessionId: _s, ...pub } = existing;
+        return {
+          incident: this.toPublicIncident(inc),
+          participant: pub,
+          event: null,
+        };
+      }
+    }
+
+    const participantId = `part_${randomBytes(6).toString('hex')}`;
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'join',
+      timestamp: Date.now(),
+      payload: {
+        participantId,
+        sessionId,
+        displayName,
+      },
+    };
+
+    this.appendAndApply(event);
+    const joined = inc.participants.find((p) => p.participantId === participantId)!;
+    const { sessionId: _s, ...pub } = joined;
+    return {
+      incident: this.toPublicIncident(inc),
+      participant: pub,
+      event: toPublicIncidentEvent(event),
+    };
+  }
+
+  leave(params: {
+    incidentId: string;
+    token: unknown;
+    participantId?: unknown;
+    sessionId?: unknown;
+  }): {
+    incident: Incident;
+    event: PublicIncidentEvent;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended') {
+      throw new IncidentError(409, 'incident has ended');
+    }
+    const participantId =
+      typeof params.participantId === 'string' ? params.participantId.trim() : '';
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    const target = inc.participants.find(
+      (p) =>
+        (participantId && p.participantId === participantId) ||
+        (sessionId && p.sessionId === sessionId),
+    );
+    if (!target) {
+      throw new IncidentError(404, 'participant not found');
+    }
+
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'leave',
+      timestamp: Date.now(),
+      payload: {
+        participantId: target.participantId,
+      },
+    };
+
+    this.appendAndApply(event);
+    return {
+      incident: this.toPublicIncident(inc),
+      event: toPublicIncidentEvent(event),
+    };
+  }
+
+  end(params: {
+    incidentId: string;
+    token: unknown;
+    participantId?: unknown;
+    sessionId?: unknown;
+  }): {
+    incident: Incident;
+    event: PublicIncidentEvent;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended') {
+      throw new IncidentError(409, 'incident has already ended');
+    }
+    const participantId =
+      typeof params.participantId === 'string' ? params.participantId.trim() : '';
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+
+    const isOwner =
+      (participantId && participantId === inc.ownerParticipantId) ||
+      (sessionId && sessionId === inc.ownerSessionId);
+    if (!isOwner) {
+      throw new IncidentError(403, 'only the owner can end the incident');
+    }
+
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'end',
+      timestamp: Date.now(),
+      payload: {
+        endedByParticipantId: inc.ownerParticipantId,
+      },
+    };
+
+    this.appendAndApply(event);
+    return {
+      incident: this.toPublicIncident(inc),
+      event: toPublicIncidentEvent(event),
+    };
+  }
+}

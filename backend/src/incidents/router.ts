@@ -1,0 +1,121 @@
+import { Router, type Request, type Response } from 'express';
+import type { PublicIncidentEvent } from '@cockpit/protocol';
+import { IncidentError, type IncidentStore } from './store.js';
+
+export interface IncidentRouterDeps {
+  store: IncidentStore;
+  broadcastEvent: (incidentId: string, event: PublicIncidentEvent) => void;
+  closeRoom: (incidentId: string) => void;
+}
+
+function extractToken(req: Request): unknown {
+  const bodyToken = req.body && typeof req.body === 'object' ? (req.body as { token?: unknown }).token : undefined;
+  return bodyToken ?? req.get('x-incident-token') ?? req.query.token;
+}
+
+function handleError(res: Response, err: unknown): void {
+  if (err instanceof IncidentError) {
+    res.status(err.statusCode).json({ error: err.message });
+    return;
+  }
+  res.status(500).json({ error: (err as Error).message });
+}
+
+export function incidentRouter(deps: IncidentRouterDeps): Router {
+  const router = Router();
+
+  router.post('/', (req, res) => {
+    try {
+      const { name, displayName, sessionId } = (req.body ?? {}) as {
+        name?: unknown;
+        displayName?: unknown;
+        sessionId?: unknown;
+      };
+      const result = deps.store.create({ name, displayName, sessionId });
+      const inviteLink = `/incident/${result.incident.incidentId}?token=${encodeURIComponent(result.inviteToken)}`;
+      res.status(201).json({
+        incident: result.incident,
+        inviteToken: result.inviteToken,
+        participantId: result.participantId,
+        inviteLink,
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.get('/:incidentId', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const incident = deps.store.get(req.params.incidentId, token);
+      res.json({ incident });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:incidentId/join', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const { displayName, sessionId } = (req.body ?? {}) as {
+        displayName?: unknown;
+        sessionId?: unknown;
+      };
+      const result = deps.store.join({
+        incidentId: req.params.incidentId,
+        token,
+        displayName,
+        sessionId,
+      });
+      if (result.event) {
+        deps.broadcastEvent(req.params.incidentId, result.event);
+      }
+      res.json({ incident: result.incident, participant: result.participant });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:incidentId/leave', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const { participantId, sessionId } = (req.body ?? {}) as {
+        participantId?: unknown;
+        sessionId?: unknown;
+      };
+      const result = deps.store.leave({
+        incidentId: req.params.incidentId,
+        token,
+        participantId,
+        sessionId,
+      });
+      deps.broadcastEvent(req.params.incidentId, result.event);
+      res.json({ incident: result.incident });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:incidentId/end', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const { participantId, sessionId } = (req.body ?? {}) as {
+        participantId?: unknown;
+        sessionId?: unknown;
+      };
+      const result = deps.store.end({
+        incidentId: req.params.incidentId,
+        token,
+        participantId,
+        sessionId,
+      });
+      deps.broadcastEvent(req.params.incidentId, result.event);
+      deps.closeRoom(req.params.incidentId);
+      res.json({ incident: result.incident });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  return router;
+}
