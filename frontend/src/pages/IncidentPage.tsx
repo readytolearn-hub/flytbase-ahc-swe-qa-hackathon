@@ -74,6 +74,19 @@ function applyIncidentEvent(prev: Incident, event: PublicIncidentEvent): Inciden
   }
 }
 
+export interface SvgBounds {
+  effMinLat: number;
+  effMinLng: number;
+  totalLatSpan: number;
+  totalLngSpan: number;
+}
+
+export interface SvgSize {
+  width: number;
+  height: number;
+  pad: number;
+}
+
 interface MapMarker {
   id: string;
   label: string;
@@ -98,17 +111,32 @@ function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
-function projectMarkers(markers: MapMarker[]): ProjectedMarker[] {
-  if (markers.length === 0) return [];
+export function isValidLatLng(p: LatLng | null | undefined): p is LatLng {
+  if (!p) return false;
+  if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return false;
+  if (p.lat === 0 && p.lng === 0) return false;
+  return p.lat >= -90 && p.lat <= 90 && p.lng >= -180 && p.lng <= 180;
+}
+
+export function computeBounds(points: LatLng[]): SvgBounds {
+  const valid = points.filter(isValidLatLng);
+  if (valid.length === 0) {
+    return {
+      effMinLat: -MIN_DEG_SPAN / 2,
+      effMinLng: -MIN_DEG_SPAN / 2,
+      totalLatSpan: MIN_DEG_SPAN * (1 + BOUNDS_PADDING_RATIO * 2),
+      totalLngSpan: MIN_DEG_SPAN * (1 + BOUNDS_PADDING_RATIO * 2),
+    };
+  }
   let minLat = Infinity;
   let maxLat = -Infinity;
   let minLng = Infinity;
   let maxLng = -Infinity;
-  for (const m of markers) {
-    if (m.location.lat < minLat) minLat = m.location.lat;
-    if (m.location.lat > maxLat) maxLat = m.location.lat;
-    if (m.location.lng < minLng) minLng = m.location.lng;
-    if (m.location.lng > maxLng) maxLng = m.location.lng;
+  for (const p of valid) {
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lng < minLng) minLng = p.lng;
+    if (p.lng > maxLng) maxLng = p.lng;
   }
 
   const baseLatSpan = Math.max(maxLat - minLat, MIN_DEG_SPAN);
@@ -117,18 +145,39 @@ function projectMarkers(markers: MapMarker[]): ProjectedMarker[] {
   const centerLng = (minLng + maxLng) / 2;
   const totalLatSpan = baseLatSpan * (1 + BOUNDS_PADDING_RATIO * 2);
   const totalLngSpan = baseLngSpan * (1 + BOUNDS_PADDING_RATIO * 2);
-  const effMinLat = centerLat - totalLatSpan / 2;
-  const effMinLng = centerLng - totalLngSpan / 2;
 
-  const innerW = SVG_W - SVG_EDGE_PAD * 2;
-  const innerH = SVG_H - SVG_EDGE_PAD * 2;
+  return {
+    effMinLat: centerLat - totalLatSpan / 2,
+    effMinLng: centerLng - totalLngSpan / 2,
+    totalLatSpan,
+    totalLngSpan,
+  };
+}
+
+export function projectToSvg(
+  point: LatLng,
+  bounds: SvgBounds,
+  size: SvgSize = { width: SVG_W, height: SVG_H, pad: SVG_EDGE_PAD },
+): { x: number; y: number } {
+  const innerW = size.width - size.pad * 2;
+  const innerH = size.height - size.pad * 2;
+  const rawX = size.pad + ((point.lng - bounds.effMinLng) / bounds.totalLngSpan) * innerW;
+  const rawY = size.pad + (1 - (point.lat - bounds.effMinLat) / bounds.totalLatSpan) * innerH;
+  return {
+    x: clamp(rawX, size.pad, size.width - size.pad),
+    y: clamp(rawY, size.pad, size.height - size.pad),
+  };
+}
+
+function projectMarkers(markers: MapMarker[]): ProjectedMarker[] {
+  const validMarkers = markers.filter((m) => isValidLatLng(m.location));
+  if (validMarkers.length === 0) return [];
+  const bounds = computeBounds(validMarkers.map((m) => m.location));
+  const size: SvgSize = { width: SVG_W, height: SVG_H, pad: SVG_EDGE_PAD };
 
   const projected: ProjectedMarker[] = [];
-  for (const m of markers) {
-    const rawX = SVG_EDGE_PAD + ((m.location.lng - effMinLng) / totalLngSpan) * innerW;
-    const rawY = SVG_EDGE_PAD + (1 - (m.location.lat - effMinLat) / totalLatSpan) * innerH;
-    const x = clamp(rawX, SVG_EDGE_PAD, SVG_W - SVG_EDGE_PAD);
-    const y = clamp(rawY, SVG_EDGE_PAD, SVG_H - SVG_EDGE_PAD);
+  for (const m of validMarkers) {
+    const { x, y } = projectToSvg(m.location, bounds, size);
 
     let labelDy = 3;
     if (m.shortLabel) {

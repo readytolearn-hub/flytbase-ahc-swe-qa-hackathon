@@ -9,7 +9,7 @@ import type {
   PublicIncidentEvent,
 } from '@cockpit/protocol';
 
-const DEFAULT_INCIDENT_LOCATION: LatLng = { lat: 18.5204, lng: 73.8567 };
+const DEFAULT_INCIDENT_LOCATION: LatLng = { lat: 18.5613, lng: 73.6970 };
 
 function mockLocationNear(center: LatLng): LatLng {
   const r1 = randomBytes(2).readUInt16BE(0) / 65535 - 0.5;
