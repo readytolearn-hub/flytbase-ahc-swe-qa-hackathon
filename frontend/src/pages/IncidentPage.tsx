@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import {
+  DEVICES_TOPIC,
   INCIDENT_SOCKET_EVENTS,
   type CreateIncidentResponse,
+  type DeviceInfo,
   type Incident,
+  type LatLng,
   type PublicIncidentEvent,
 } from '@cockpit/protocol';
+import { apiFetch } from '../api/client';
 import {
   createIncident,
   endIncident,
@@ -16,8 +20,12 @@ import {
   joinIncident,
   leaveIncident,
   setStoredParticipantId,
+  updateIncidentLocation,
 } from '../api/incidents';
 import { config } from '../config';
+import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
+import { socketClient } from '../socket/socket-client';
+import { useTelemetryStore } from '../store/telemetry.store';
 
 function applyIncidentEvent(prev: Incident, event: PublicIncidentEvent): Incident {
   if (event.incidentId !== prev.incidentId || event.seq <= prev.seq) return prev;
@@ -33,10 +41,21 @@ function applyIncidentEvent(prev: Incident, event: PublicIncidentEvent): Inciden
               displayName: event.payload.displayName,
               isOwner: false,
               joinedAt: event.timestamp,
+              location: event.payload.location,
             },
           ];
       return { ...prev, seq: event.seq, participants };
     }
+    case 'location':
+      return {
+        ...prev,
+        seq: event.seq,
+        participants: prev.participants.map((p) =>
+          p.participantId === event.payload.participantId
+            ? { ...p, location: event.payload.location }
+            : p,
+        ),
+      };
     case 'leave':
       return {
         ...prev,
@@ -53,6 +72,82 @@ function applyIncidentEvent(prev: Incident, event: PublicIncidentEvent): Inciden
     default:
       return { ...prev, seq: event.seq };
   }
+}
+
+interface MapMarker {
+  id: string;
+  label: string;
+  shortLabel?: string;
+  kind: 'incident' | 'participant' | 'drone';
+  location: LatLng;
+}
+
+interface ProjectedMarker extends MapMarker {
+  x: number;
+  y: number;
+  labelDy: number;
+}
+
+const SVG_W = 360;
+const SVG_H = 200;
+const SVG_EDGE_PAD = 16;
+const MIN_DEG_SPAN = 0.005;
+const BOUNDS_PADDING_RATIO = 0.15;
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+function projectMarkers(markers: MapMarker[]): ProjectedMarker[] {
+  if (markers.length === 0) return [];
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const m of markers) {
+    if (m.location.lat < minLat) minLat = m.location.lat;
+    if (m.location.lat > maxLat) maxLat = m.location.lat;
+    if (m.location.lng < minLng) minLng = m.location.lng;
+    if (m.location.lng > maxLng) maxLng = m.location.lng;
+  }
+
+  const baseLatSpan = Math.max(maxLat - minLat, MIN_DEG_SPAN);
+  const baseLngSpan = Math.max(maxLng - minLng, MIN_DEG_SPAN);
+  const centerLat = (minLat + maxLat) / 2;
+  const centerLng = (minLng + maxLng) / 2;
+  const totalLatSpan = baseLatSpan * (1 + BOUNDS_PADDING_RATIO * 2);
+  const totalLngSpan = baseLngSpan * (1 + BOUNDS_PADDING_RATIO * 2);
+  const effMinLat = centerLat - totalLatSpan / 2;
+  const effMinLng = centerLng - totalLngSpan / 2;
+
+  const innerW = SVG_W - SVG_EDGE_PAD * 2;
+  const innerH = SVG_H - SVG_EDGE_PAD * 2;
+
+  const projected: ProjectedMarker[] = [];
+  for (const m of markers) {
+    const rawX = SVG_EDGE_PAD + ((m.location.lng - effMinLng) / totalLngSpan) * innerW;
+    const rawY = SVG_EDGE_PAD + (1 - (m.location.lat - effMinLat) / totalLatSpan) * innerH;
+    const x = clamp(rawX, SVG_EDGE_PAD, SVG_W - SVG_EDGE_PAD);
+    const y = clamp(rawY, SVG_EDGE_PAD, SVG_H - SVG_EDGE_PAD);
+
+    let labelDy = 3;
+    if (m.shortLabel) {
+      let overlaps = 0;
+      for (const prev of projected) {
+        if (prev.shortLabel && Math.hypot(x - prev.x, y - prev.y) <= 8) {
+          overlaps++;
+        }
+      }
+      if (overlaps > 0) {
+        const dir = overlaps % 2 === 1 ? -1 : 1;
+        const step = Math.ceil(overlaps / 2) * 12;
+        labelDy = clamp(y + 3 + dir * step, 10, SVG_H - 6) - y;
+      }
+    }
+
+    projected.push({ ...m, x, y, labelDy });
+  }
+  return projected;
 }
 
 export function IncidentPage() {
@@ -77,6 +172,7 @@ export function IncidentPage() {
   const [displayName, setDisplayName] = useState('');
   const [joining, setJoining] = useState(false);
   const [acting, setActing] = useState(false);
+  const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null);
   const [participantId, setParticipantId] = useState<string | null>(() =>
     incidentId ? getStoredParticipantId(incidentId) : null,
   );
@@ -217,6 +313,87 @@ export function IncidentPage() {
   const isOwner = Boolean(incident && participantId && participantId === incident.ownerParticipantId);
   const isEnded = incident?.status === 'ended';
 
+  // Read-only drone telemetry from existing store (never stored in incident state).
+  const devices = useTelemetryStore((s) => s.devices);
+  const setDevices = useTelemetryStore((s) => s.setDevices);
+  const telemetryData = useTelemetryStore((s) => s.data);
+
+  useEffect(() => {
+    if (!incidentId || !incident) return;
+    socketClient.connect(config.apiUrl, config.orgId);
+    const unsubscribe = socketClient.subscribe(DEVICES_TOPIC, (payload) => {
+      if (Array.isArray(payload)) setDevices(payload as DeviceInfo[]);
+    });
+    apiFetch<{ devices: DeviceInfo[] }>('/api/devices')
+      .then((res) => {
+        if (useTelemetryStore.getState().devices.length === 0) setDevices(res.devices);
+      })
+      .catch(() => undefined);
+    return () => {
+      unsubscribe();
+      socketClient.disconnect();
+    };
+  }, [incidentId, Boolean(incident), setDevices]);
+
+  useDeviceSubscriptions(incident ? devices : [], config.orgId);
+
+  const droneMarkers = useMemo<MapMarker[]>(() => {
+    return devices
+      .filter((d) => d.type === 'drone')
+      .flatMap((d, idx) => {
+        const pos = telemetryData[d.id]?.global_position?.position;
+        if (!pos || !Number.isFinite(pos.latitude) || !Number.isFinite(pos.longitude)) return [];
+        return [
+          {
+            id: d.id,
+            label: d.name,
+            shortLabel: `D${idx + 1}`,
+            kind: 'drone' as const,
+            location: { lat: pos.latitude, lng: pos.longitude },
+          },
+        ];
+      });
+  }, [devices, telemetryData]);
+
+  const mapMarkers = useMemo(() => {
+    if (!incident) return [];
+    const list: MapMarker[] = [
+      { id: 'incident-point', label: incident.name, kind: 'incident', location: incident.location },
+      ...incident.participants.map((p) => ({
+        id: p.participantId,
+        label: p.displayName,
+        kind: 'participant' as const,
+        location: p.location,
+      })),
+      ...droneMarkers,
+    ];
+    return projectMarkers(list);
+  }, [incident, droneMarkers]);
+
+  async function handleMoveMarker() {
+    if (!incidentId || !currentParticipant || acting) return;
+    setActionError(null);
+    setActing(true);
+    try {
+      const nextLocation: LatLng = {
+        lat: Number((currentParticipant.location.lat + (Math.random() - 0.5) * 0.001).toFixed(6)),
+        lng: Number((currentParticipant.location.lng + (Math.random() - 0.5) * 0.001).toFixed(6)),
+      };
+      const res = await updateIncidentLocation({
+        incidentId,
+        token,
+        participantId: currentParticipant.participantId,
+        sessionId,
+        location: nextLocation,
+      });
+      setIncident(res.incident);
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setActing(false);
+    }
+  }
+
   return (
     <div className="incident-shell">
       <header className="cockpit-top">
@@ -336,11 +513,79 @@ export function IncidentPage() {
                         {p.displayName}
                         {p.participantId === participantId ? ' (You)' : ''}
                       </span>
+                      <span className="device-sub">
+                        {p.location.lat.toFixed(5)}, {p.location.lng.toFixed(5)}
+                      </span>
                     </div>
                     {p.isOwner && <span className="pill pill-open">Owner</span>}
                   </li>
                 ))}
               </ul>
+            </div>
+
+            <div className="incident-map-box">
+              <div className="panel-title">
+                <h2>Shared Map</h2>
+                {!isEnded && currentParticipant && (
+                  <button className="btn btn-small" type="button" onClick={handleMoveMarker} disabled={acting}>
+                    Move my marker
+                  </button>
+                )}
+              </div>
+              <svg
+                className="incident-svg"
+                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                preserveAspectRatio="xMidYMid meet"
+                role="img"
+                aria-label="Shared incident map"
+              >
+                {mapMarkers.map((m) => (
+                  <g
+                    key={m.id}
+                    transform={`translate(${m.x}, ${m.y})`}
+                    onClick={() => setActiveMarkerId((prev) => (prev === m.id ? null : m.id))}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <title>
+                      {m.label} ({m.location.lat.toFixed(5)}, {m.location.lng.toFixed(5)})
+                    </title>
+                    {m.kind === 'incident' ? (
+                      <polygon points="0,-7 7,0 0,7 -7,0" fill="#f8473a" />
+                    ) : m.kind === 'drone' ? (
+                      <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
+                    ) : (
+                      <circle r="5" fill="#6d8ad3" />
+                    )}
+                    {m.shortLabel && (
+                      <text x="9" y={m.labelDy} fontSize="9" fill="#ffffffd6">
+                        {m.shortLabel}
+                      </text>
+                    )}
+                  </g>
+                ))}
+              </svg>
+              {activeMarkerId && (() => {
+                const active = mapMarkers.find((m) => m.id === activeMarkerId);
+                return active ? (
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {active.label}: {active.location.lat.toFixed(5)}, {active.location.lng.toFixed(5)}
+                  </div>
+                ) : null;
+              })()}
+              <div className="incident-legend">
+                <span>◆ Incident ({incident.location.lat.toFixed(5)}, {incident.location.lng.toFixed(5)})</span>
+                <span>● Participant</span>
+                <span>▲ Drone ({droneMarkers.length})</span>
+              </div>
+              {droneMarkers.length > 0 && (
+                <ul className="incident-drone-list">
+                  {droneMarkers.map((d) => (
+                    <li key={d.id}>
+                      {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {!isEnded && (currentParticipant || isOwner) && (

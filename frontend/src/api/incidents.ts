@@ -2,6 +2,7 @@ import type {
   CreateIncidentResponse,
   Incident,
   JoinIncidentResponse,
+  LatLng,
 } from '@cockpit/protocol';
 import { apiFetch } from './client';
 
@@ -78,6 +79,27 @@ export function leaveIncident(params: {
         token: params.token,
         participantId: params.participantId,
         sessionId: params.sessionId,
+      },
+    },
+  );
+}
+
+export function updateIncidentLocation(params: {
+  incidentId: string;
+  token: string;
+  participantId?: string;
+  sessionId?: string;
+  location: LatLng;
+}): Promise<{ incident: Incident }> {
+  return apiFetch<{ incident: Incident }>(
+    `/api/incidents/${encodeURIComponent(params.incidentId)}/location`,
+    {
+      method: 'POST',
+      body: {
+        token: params.token,
+        participantId: params.participantId,
+        sessionId: params.sessionId,
+        location: params.location,
       },
     },
   );

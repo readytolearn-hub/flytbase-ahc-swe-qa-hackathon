@@ -132,6 +132,14 @@ describe('incidents core', () => {
     expect(joined.status).toBe(200);
     expect(joined.body.incident.participants).toHaveLength(2);
     expect(joined.body.participant.isOwner).toBe(false);
+    expect(joined.body.incident.location).toMatchObject({
+      lat: expect.any(Number),
+      lng: expect.any(Number),
+    });
+    expect(joined.body.participant.location).toMatchObject({
+      lat: expect.any(Number),
+      lng: expect.any(Number),
+    });
 
     // Duplicate join with same sessionId reuses participant and does not append/broadcast
     const dup = await request(app.app)
@@ -142,13 +150,50 @@ describe('incidents core', () => {
     expect(dup.body.incident.participants).toHaveLength(2);
     expect(dup.body.incident.seq).toBe(2);
 
+    // Location update: requires valid token & matching caller
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/location`)
+          .send({ token: 'wrong', sessionId: 'sess-bob', location: { lat: 18.521, lng: 73.857 } })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/location`)
+          .send({
+            token: inviteToken,
+            participantId,
+            sessionId: 'sess-bob',
+            location: { lat: 18.521, lng: 73.857 },
+          })
+      ).status,
+    ).toBe(403);
+
+    const moved = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/location`)
+      .send({
+        token: inviteToken,
+        participantId: joined.body.participant.participantId,
+        sessionId: 'sess-bob',
+        location: { lat: 18.5215, lng: 73.8575 },
+      });
+    expect(moved.status).toBe(200);
+    expect(moved.body.incident.seq).toBe(3);
+    expect(
+      moved.body.incident.participants.find(
+        (p: { participantId: string }) => p.participantId === joined.body.participant.participantId,
+      ).location,
+    ).toEqual({ lat: 18.5215, lng: 73.8575 });
+
     // Leave Bob
     const left = await request(app.app)
       .post(`/api/incidents/${incident.incidentId}/leave`)
       .send({ token: inviteToken, participantId: joined.body.participant.participantId });
     expect(left.status).toBe(200);
     expect(left.body.incident.participants).toHaveLength(1);
-    expect(left.body.incident.seq).toBe(3);
+    expect(left.body.incident.seq).toBe(4);
 
     // Non-owner cannot end
     const badEnd = await request(app.app)
@@ -162,18 +207,26 @@ describe('incidents core', () => {
       .send({ token: inviteToken, participantId });
     expect(ended.status).toBe(200);
     expect(ended.body.incident.status).toBe('ended');
-    expect(ended.body.incident.seq).toBe(4);
+    expect(ended.body.incident.seq).toBe(5);
 
     await new Promise((r) => setTimeout(r, 50));
     expect(events.map((e) => [e.type, e.seq])).toEqual([
       ['join', 2],
-      ['leave', 3],
-      ['end', 4],
+      ['location', 3],
+      ['leave', 4],
+      ['end', 5],
     ]);
     const roomSockets = await app.io.of('/').in(`incident:${incident.incidentId}`).fetchSockets();
     expect(roomSockets).toHaveLength(0);
 
-    // Post-end joins and actions are rejected
+    // Post-end joins and actions (including location) are rejected
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/location`)
+          .send({ token: inviteToken, participantId, location: { lat: 18.522, lng: 73.858 } })
+      ).status,
+    ).toBe(409);
     expect(
       (
         await request(app.app)

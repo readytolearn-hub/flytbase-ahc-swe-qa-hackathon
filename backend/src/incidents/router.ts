@@ -96,6 +96,28 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
     }
   });
 
+  router.post('/:incidentId/location', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const { participantId, sessionId, location } = (req.body ?? {}) as {
+        participantId?: unknown;
+        sessionId?: unknown;
+        location?: unknown;
+      };
+      const result = deps.store.updateLocation({
+        incidentId: req.params.incidentId,
+        token,
+        participantId,
+        sessionId,
+        location,
+      });
+      deps.broadcastEvent(req.params.incidentId, result.event);
+      res.json({ incident: result.incident });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
   router.post('/:incidentId/end', (req, res) => {
     try {
       const token = extractToken(req);

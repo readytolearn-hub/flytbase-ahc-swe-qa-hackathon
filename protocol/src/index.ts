@@ -218,21 +218,28 @@ export interface ActiveFault {
   value?: number;
 }
 
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
 export type IncidentStatus = 'active' | 'ended';
 
-export type IncidentEventType = 'create' | 'join' | 'leave' | 'end';
+export type IncidentEventType = 'create' | 'join' | 'leave' | 'location' | 'end';
 
 export interface IncidentParticipant {
   participantId: string;
   displayName: string;
   isOwner: boolean;
   joinedAt: number;
+  location: LatLng;
 }
 
 export interface Incident {
   incidentId: string;
   name: string;
   status: IncidentStatus;
+  location: LatLng;
   ownerParticipantId: string;
   participants: IncidentParticipant[];
   seq: number;
@@ -251,11 +258,13 @@ export type IncidentCreateEvent = IncidentEventBase & {
   type: 'create';
   payload: {
     name: string;
+    location: LatLng;
     inviteTokenHash: string;
     owner: {
       participantId: string;
       sessionId: string;
       displayName: string;
+      location: LatLng;
     };
   };
 };
@@ -266,6 +275,7 @@ export type IncidentJoinEvent = IncidentEventBase & {
     participantId: string;
     sessionId: string;
     displayName: string;
+    location: LatLng;
   };
 };
 
@@ -273,6 +283,14 @@ export type IncidentLeaveEvent = IncidentEventBase & {
   type: 'leave';
   payload: {
     participantId: string;
+  };
+};
+
+export type IncidentLocationEvent = IncidentEventBase & {
+  type: 'location';
+  payload: {
+    participantId: string;
+    location: LatLng;
   };
 };
 
@@ -287,6 +305,7 @@ export type IncidentEvent =
   | IncidentCreateEvent
   | IncidentJoinEvent
   | IncidentLeaveEvent
+  | IncidentLocationEvent
   | IncidentEndEvent;
 
 export type PublicIncidentEvent =
@@ -294,9 +313,11 @@ export type PublicIncidentEvent =
       type: 'create';
       payload: {
         name: string;
+        location: LatLng;
         owner: {
           participantId: string;
           displayName: string;
+          location: LatLng;
         };
       };
     })
@@ -305,15 +326,18 @@ export type PublicIncidentEvent =
       payload: {
         participantId: string;
         displayName: string;
+        location: LatLng;
       };
     })
   | IncidentLeaveEvent
+  | IncidentLocationEvent
   | IncidentEndEvent;
 
 export interface CreateIncidentRequest {
   name: string;
   displayName?: string;
   sessionId: string;
+  location?: LatLng;
 }
 
 export interface CreateIncidentResponse {
@@ -338,6 +362,13 @@ export interface LeaveIncidentRequest {
   token: string;
   participantId?: string;
   sessionId?: string;
+}
+
+export interface UpdateLocationRequest {
+  token: string;
+  participantId?: string;
+  sessionId?: string;
+  location: LatLng;
 }
 
 export interface EndIncidentRequest {

@@ -5,8 +5,38 @@ import type {
   Incident,
   IncidentEvent,
   IncidentParticipant,
+  LatLng,
   PublicIncidentEvent,
 } from '@cockpit/protocol';
+
+const DEFAULT_INCIDENT_LOCATION: LatLng = { lat: 18.5204, lng: 73.8567 };
+
+function mockLocationNear(center: LatLng): LatLng {
+  const r1 = randomBytes(2).readUInt16BE(0) / 65535 - 0.5;
+  const r2 = randomBytes(2).readUInt16BE(0) / 65535 - 0.5;
+  return {
+    lat: Number((center.lat + r1 * 0.004).toFixed(6)),
+    lng: Number((center.lng + r2 * 0.004).toFixed(6)),
+  };
+}
+
+function parseLatLng(raw: unknown): LatLng {
+  if (!raw || typeof raw !== 'object') throw new IncidentError(400, 'invalid location');
+  const { lat, lng } = raw as { lat?: unknown; lng?: unknown };
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    throw new IncidentError(400, 'invalid location coordinates');
+  }
+  return { lat, lng };
+}
 
 interface StoredParticipant extends IncidentParticipant {
   sessionId: string;
@@ -16,6 +46,7 @@ interface StoredIncident {
   incidentId: string;
   name: string;
   status: 'active' | 'ended';
+  location: LatLng;
   inviteTokenHash: string;
   ownerParticipantId: string;
   ownerSessionId: string;
@@ -60,9 +91,11 @@ export function toPublicIncidentEvent(event: IncidentEvent): PublicIncidentEvent
         timestamp: event.timestamp,
         payload: {
           name: event.payload.name,
+          location: event.payload.location,
           owner: {
             participantId: event.payload.owner.participantId,
             displayName: event.payload.owner.displayName,
+            location: event.payload.owner.location,
           },
         },
       };
@@ -75,9 +108,11 @@ export function toPublicIncidentEvent(event: IncidentEvent): PublicIncidentEvent
         payload: {
           participantId: event.payload.participantId,
           displayName: event.payload.displayName,
+          location: event.payload.location,
         },
       };
     case 'leave':
+    case 'location':
     case 'end':
       return event;
   }
@@ -124,17 +159,20 @@ export class IncidentStore {
   private applyEvent(event: IncidentEvent): void {
     switch (event.type) {
       case 'create': {
+        const incidentLocation = event.payload.location ?? DEFAULT_INCIDENT_LOCATION;
         const owner: StoredParticipant = {
           participantId: event.payload.owner.participantId,
           sessionId: event.payload.owner.sessionId,
           displayName: event.payload.owner.displayName,
           isOwner: true,
           joinedAt: event.timestamp,
+          location: event.payload.owner.location ?? incidentLocation,
         };
         this.incidents.set(event.incidentId, {
           incidentId: event.incidentId,
           name: event.payload.name,
           status: 'active',
+          location: incidentLocation,
           inviteTokenHash: event.payload.inviteTokenHash,
           ownerParticipantId: owner.participantId,
           ownerSessionId: owner.sessionId,
@@ -155,6 +193,7 @@ export class IncidentStore {
           displayName: event.payload.displayName,
           isOwner: false,
           joinedAt: event.timestamp,
+          location: event.payload.location ?? inc.location,
         });
         break;
       }
@@ -165,6 +204,16 @@ export class IncidentStore {
         inc.participants = inc.participants.filter(
           (p) => p.participantId !== event.payload.participantId,
         );
+        break;
+      }
+      case 'location': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        const target = inc.participants.find(
+          (p) => p.participantId === event.payload.participantId,
+        );
+        if (target) target.location = event.payload.location;
         break;
       }
       case 'end': {
@@ -183,6 +232,7 @@ export class IncidentStore {
       incidentId: inc.incidentId,
       name: inc.name,
       status: inc.status,
+      location: inc.location,
       ownerParticipantId: inc.ownerParticipantId,
       participants: inc.participants.map(({ sessionId: _s, ...p }) => p),
       seq: inc.seq,
@@ -236,6 +286,8 @@ export class IncidentStore {
     const incidentId = `inc_${randomBytes(6).toString('hex')}`;
     const inviteToken = randomBytes(24).toString('base64url'); // 192 bits
     const participantId = `part_${randomBytes(6).toString('hex')}`;
+    const incidentLocation = DEFAULT_INCIDENT_LOCATION;
+    const ownerLocation = mockLocationNear(incidentLocation);
 
     const event: IncidentEvent = {
       incidentId,
@@ -244,11 +296,13 @@ export class IncidentStore {
       timestamp: Date.now(),
       payload: {
         name,
+        location: incidentLocation,
         inviteTokenHash: hashToken(inviteToken),
         owner: {
           participantId,
           sessionId,
           displayName,
+          location: ownerLocation,
         },
       },
     };
@@ -306,6 +360,7 @@ export class IncidentStore {
         participantId,
         sessionId,
         displayName,
+        location: mockLocationNear(inc.location),
       },
     };
 
@@ -351,6 +406,57 @@ export class IncidentStore {
       timestamp: Date.now(),
       payload: {
         participantId: target.participantId,
+      },
+    };
+
+    this.appendAndApply(event);
+    return {
+      incident: this.toPublicIncident(inc),
+      event: toPublicIncidentEvent(event),
+    };
+  }
+
+  updateLocation(params: {
+    incidentId: string;
+    token: unknown;
+    participantId?: unknown;
+    sessionId?: unknown;
+    location: unknown;
+  }): {
+    incident: Incident;
+    event: PublicIncidentEvent;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended') {
+      throw new IncidentError(409, 'incident has ended');
+    }
+    const location = parseLatLng(params.location);
+    const participantId =
+      typeof params.participantId === 'string' ? params.participantId.trim() : '';
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    if (!participantId && !sessionId) {
+      throw new IncidentError(403, 'participantId or sessionId is required');
+    }
+
+    const target = inc.participants.find((p) => {
+      if (participantId && sessionId) {
+        return p.participantId === participantId && p.sessionId === sessionId;
+      }
+      if (participantId) return p.participantId === participantId;
+      return p.sessionId === sessionId;
+    });
+    if (!target) {
+      throw new IncidentError(403, 'participant does not match caller');
+    }
+
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'location',
+      timestamp: Date.now(),
+      payload: {
+        participantId: target.participantId,
+        location,
       },
     };
 
