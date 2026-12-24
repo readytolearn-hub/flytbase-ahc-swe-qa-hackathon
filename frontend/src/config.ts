@@ -12,6 +12,7 @@ declare global {
       ionToken?: string;
       bugDuplicateJoin?: string;
       bugStaleAsLive?: string;
+      bugFrozenVideoLive?: string;
     };
   }
 }
@@ -37,4 +38,5 @@ export const config = {
   ionToken: w.ionToken ?? import.meta.env.VITE_CESIUM_ION_TOKEN ?? '',
   bugDuplicateJoin: (w.bugDuplicateJoin ?? import.meta.env.VITE_BUG_DUPLICATE_JOIN) === 'true',
   bugStaleAsLive: (w.bugStaleAsLive ?? import.meta.env.VITE_BUG_STALE_AS_LIVE) === 'true',
+  bugFrozenVideoLive: (w.bugFrozenVideoLive ?? import.meta.env.VITE_BUG_FROZEN_VIDEO_LIVE) === 'true',
 };

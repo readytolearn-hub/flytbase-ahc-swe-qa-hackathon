@@ -89,4 +89,5 @@ services:
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
       VITE_BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
       VITE_BUG_STALE_AS_LIVE: ${BUG_STALE_AS_LIVE:-false}
+      VITE_BUG_FROZEN_VIDEO_LIVE: ${BUG_FROZEN_VIDEO_LIVE:-false}
     restart: unless-stopped

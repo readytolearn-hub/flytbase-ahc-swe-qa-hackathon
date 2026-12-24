@@ -25,6 +25,7 @@ import {
   setStoredParticipantId,
   updateIncidentLocation,
 } from '../api/incidents';
+import { VideoTile } from '../components/VideoTile';
 import { config } from '../config';
 import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
 import { useFreshness } from '../hooks/useFreshness';
@@ -401,6 +402,8 @@ export function IncidentPage() {
   const devices = useTelemetryStore((s) => s.devices);
   const setDevices = useTelemetryStore((s) => s.setDevices);
   const telemetryData = useTelemetryStore((s) => s.data);
+  const selectedDeviceId = useTelemetryStore((s) => s.selectedDeviceId);
+  const selectDevice = useTelemetryStore((s) => s.select);
   const { now, socketConnected, getFreshness } = useFreshness();
 
   useEffect(() => {
@@ -456,6 +459,23 @@ export function IncidentPage() {
     ];
     return projectMarkers(list);
   }, [fullIncident, droneMarkers]);
+
+  const selectedDrone = useMemo(() => {
+    if (!selectedDeviceId) return null;
+    return devices.find((d) => d.id === selectedDeviceId && d.type === 'drone') ?? null;
+  }, [devices, selectedDeviceId]);
+
+  const selectedDroneData = selectedDrone ? telemetryData[selectedDrone.id] : undefined;
+  const selectedDroneFreshness = selectedDrone
+    ? getFreshness(getLastTelemetryTimestamp(selectedDroneData))
+    : null;
+
+  const fmtNum = (v: number | undefined, unit: string, digits = 1): string =>
+    typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(digits)}${unit}` : '—';
+  const fmtBool = (v: boolean | undefined): string =>
+    typeof v === 'boolean' ? (v ? 'Yes' : 'No') : 'Unavailable';
+  const fmtTime = (v: number | undefined): string =>
+    typeof v === 'number' && Number.isFinite(v) ? new Date(v).toLocaleTimeString() : 'Unavailable';
 
   async function handleMoveMarker() {
     if (!incidentId || !currentParticipant || acting) return;
@@ -635,7 +655,10 @@ export function IncidentPage() {
                       <g
                         key={m.id}
                         transform={`translate(${m.x}, ${m.y})`}
-                        onClick={() => setActiveMarkerId((prev) => (prev === m.id ? null : m.id))}
+                        onClick={() => {
+                          setActiveMarkerId((prev) => (prev === m.id ? null : m.id));
+                          if (m.kind === 'drone') selectDevice(m.id);
+                        }}
                         style={{ cursor: 'pointer' }}
                       >
                         <title>
@@ -646,6 +669,9 @@ export function IncidentPage() {
                           <polygon points="0,-7 7,0 0,7 -7,0" fill="#f8473a" />
                         ) : m.kind === 'drone' ? (
                           <>
+                            {selectedDeviceId === m.id && (
+                              <circle r="10" fill="none" stroke="#6d8ad3" strokeWidth="2" />
+                            )}
                             <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
                             {m.freshness && (
                               <circle
@@ -685,7 +711,12 @@ export function IncidentPage() {
                   {droneMarkers.length > 0 && (
                     <ul className="incident-drone-list">
                       {droneMarkers.map((d) => (
-                        <li key={d.id} className="incident-drone-row">
+                        <li
+                          key={d.id}
+                          className={`incident-drone-row${selectedDeviceId === d.id ? ' selected' : ''}`}
+                          data-device-id={d.id}
+                          onClick={() => selectDevice(d.id)}
+                        >
                           <span>
                             {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
                           </span>
@@ -697,6 +728,131 @@ export function IncidentPage() {
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {selectedDrone && (
+                    <section
+                      className="incident-drone-detail"
+                      data-testid="drone-detail-panel"
+                      data-device-id={selectedDrone.id}
+                    >
+                      <div className="panel-title">
+                        <h3>
+                          {selectedDrone.name} <span className="muted">({selectedDrone.id})</span>
+                        </h3>
+                        {selectedDroneFreshness && (
+                          <span className={`freshness-badge freshness-${selectedDroneFreshness.toLowerCase()}`}>
+                            {selectedDroneFreshness}
+                          </span>
+                        )}
+                      </div>
+                      <dl className="incident-detail-grid">
+                        <div className="incident-detail-row">
+                          <dt>Flight Status</dt>
+                          <dd>{selectedDroneData?.flight_status?.flight_status ?? 'Unavailable'}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Mode</dt>
+                          <dd>{selectedDroneData?.flight_status?.mode ?? 'Unavailable'}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>In Air</dt>
+                          <dd>{fmtBool(selectedDroneData?.flight_status?.in_air)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Armed</dt>
+                          <dd>{fmtBool(selectedDroneData?.flight_status?.armed)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Battery</dt>
+                          <dd>{fmtNum(selectedDroneData?.battery?.percent, '%', 0)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Voltage</dt>
+                          <dd>{fmtNum(selectedDroneData?.battery?.voltage, ' V', 2)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Battery Temp</dt>
+                          <dd>{fmtNum(selectedDroneData?.battery?.temperature, ' °C', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Remaining Time</dt>
+                          <dd>{fmtNum(selectedDroneData?.battery?.remaining_flight_time, ' s', 0)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Latitude</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.position.latitude, '', 5)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Longitude</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.position.longitude, '', 5)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Alt RLT/AGL</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.position.height, ' m', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Alt ASL</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.position.elevation, ' m', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>GPS Sats</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.position.gps_satellites, '', 0)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>H-Speed</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.speed.horizontal, ' m/s', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>V-Speed</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.speed.vertical, ' m/s', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Home Dist</dt>
+                          <dd>{fmtNum(selectedDroneData?.global_position?.home_position.distance, ' m', 0)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Roll</dt>
+                          <dd>{fmtNum(selectedDroneData?.attitude?.roll, '°', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Pitch</dt>
+                          <dd>{fmtNum(selectedDroneData?.attitude?.pitch, '°', 1)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Heading (Yaw)</dt>
+                          <dd>{fmtNum(selectedDroneData?.attitude?.yaw, '°', 0)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Heartbeat</dt>
+                          <dd>
+                            {selectedDroneData?.heartbeat
+                              ? selectedDroneData.heartbeat.connected
+                                ? 'Connected'
+                                : 'Disconnected'
+                              : 'Unavailable'}
+                          </dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Last Heartbeat</dt>
+                          <dd>{fmtTime(selectedDroneData?.heartbeat?.device_heartbeat_timestamp)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Last Position</dt>
+                          <dd>{fmtTime(selectedDroneData?.global_position?.timestamp)}</dd>
+                        </div>
+                        <div className="incident-detail-row">
+                          <dt>Video Enabled</dt>
+                          <dd>
+                            {selectedDroneData?.video
+                              ? selectedDroneData.video.enabled
+                                ? 'On'
+                                : 'Off'
+                              : 'Unavailable'}
+                          </dd>
+                        </div>
+                      </dl>
+                      <VideoTile />
+                    </section>
                   )}
                 </div>
               </>

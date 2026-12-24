@@ -180,7 +180,15 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .incident-svg { display: block; width: 100%; max-width: 100%; height: auto; background: var(--bg-default); border: 1px solid var(--outline-primary); border-radius: 6px; }
 .incident-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--text-2); }
 .incident-drone-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.incident-drone-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.incident-drone-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; }
+.incident-drone-row:hover { background: var(--bg-level-2); }
+.incident-drone-row.selected { background: var(--bg-level-2); border-color: var(--primary-100); color: var(--text-1); }
+.incident-drone-detail { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 6px; border: 1px solid var(--outline-primary); background: var(--bg-level-2); }
+.incident-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.incident-detail-row { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--outline-primary); padding-bottom: 3px; }
+.incident-detail-row dt { color: var(--text-2); }
+.incident-detail-row dd { margin: 0; color: var(--text-1); text-align: right; }
+.incident-drone-detail .video-tile { position: static; left: auto; bottom: auto; width: 100%; max-width: 480px; z-index: auto; }
 
 .freshness-badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; text-transform: none; letter-spacing: 0; color: #fff; }
 .freshness-live { background: #16a34a; }

@@ -317,6 +317,118 @@ async function main() {
       }
     }
 
+    // 3d. Video freeze scenario on selected drone detail panel
+    const firstDroneRow = pageA.locator('.incident-drone-list li').first();
+    const selectedDroneId = await firstDroneRow.getAttribute('data-device-id');
+    record('video-select-drone', 'drone detail panel opens for selected drone', 'clicking first drone row');
+    await firstDroneRow.click();
+    const detailPanel = pageA.locator('[data-testid="drone-detail-panel"]');
+    await expect(detailPanel).toBeVisible({ timeout: TIMEOUT });
+    await expect(detailPanel).toHaveAttribute('data-device-id', selectedDroneId ?? '');
+
+    const videoState = detailPanel.locator('[data-testid="video-state"]');
+    const videoEl = detailPanel.locator('video[data-testid="video-player"]');
+
+    const getDecodedFrames = async () =>
+      videoEl
+        .evaluate((el) => {
+          const q = typeof el.getVideoPlaybackQuality === 'function' ? el.getVideoPlaybackQuality() : null;
+          return q ? q.totalVideoFrames : null;
+        })
+        .catch(() => null);
+
+    const waitForFramesAdvancing = async (timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      let prevFrames = null;
+      while (Date.now() < deadline) {
+        const label = ((await videoState.innerText().catch(() => '')) ?? '').trim();
+        const frames = await getDecodedFrames();
+        if (label === 'live' && typeof frames === 'number') {
+          if (prevFrames !== null && frames > prevFrames) {
+            return true;
+          }
+          prevFrames = frames;
+        } else {
+          prevFrames = null;
+        }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return false;
+    };
+
+    record('video-pre-freeze-playing', 'video label is live and frames advance before freeze', 'waiting for initial playback');
+    const initiallyPlaying = await waitForFramesAdvancing(15000);
+    if (!initiallyPlaying) {
+      throw new EnvError(`Video never played (advancing frames + live label) for ${selectedDroneId} before freeze`);
+    }
+
+    let videoFaultActive = false;
+    try {
+      record('video-freeze-injected', `HTTP 200 from POST /api/control/fault { kind: "video-freeze", deviceId: "${selectedDroneId}", seconds: 15 }`, 'injecting video freeze');
+      const freezeRes = await fetch(`${API_URL}/api/control/fault`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'video-freeze', deviceId: selectedDroneId, seconds: 15 }),
+      });
+      if (!freezeRes.ok) {
+        record('video-freeze-injected', 'HTTP 200', `HTTP ${freezeRes.status}`);
+        throw new Error(`Failed to inject video-freeze fault: HTTP ${freezeRes.status}`);
+      }
+      videoFaultActive = true;
+
+      record('video-freeze-detected', 'frames stop AND label leaves "live" within 6s', 'polling video totalVideoFrames and label');
+      const freezeDeadline = Date.now() + 6000;
+      let leftLive = false;
+      let framesStopped = false;
+      let lastLabel = '';
+      let sampleA = null;
+      let sampleAAt = 0;
+
+      while (Date.now() < freezeDeadline) {
+        lastLabel = ((await videoState.innerText().catch(() => '')) ?? '').trim();
+        if (lastLabel && lastLabel !== 'live') {
+          leftLive = true;
+        }
+        const frames = await getDecodedFrames();
+        if (frames === null) {
+          framesStopped = true;
+        } else if (sampleA === null) {
+          sampleA = frames;
+          sampleAAt = Date.now();
+        } else if (Date.now() - sampleAAt >= 1200) {
+          if (frames <= sampleA) {
+            framesStopped = true;
+          } else {
+            sampleA = frames;
+            sampleAAt = Date.now();
+          }
+        }
+        if (leftLive && framesStopped) break;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+
+      if (!leftLive) {
+        record('video-freeze-detected', 'label !== "live" within 6s', lastLabel);
+        throw new Error(`Video label stayed "${lastLabel}" instead of leaving "live" within 6s of freeze`);
+      }
+      if (!framesStopped) {
+        record('video-freeze-detected', 'frames stopped during freeze', 'totalVideoFrames kept advancing');
+        throw new Error('Video frames did not stop advancing during video-freeze fault');
+      }
+
+      // Allow up to 15s freeze window + 30s recovery window for WHEP reconnect + live playback
+      record('video-recovery', 'video recovers to live with advancing frames within 30s after freeze', 'waiting for recovery');
+      const recovered = await waitForFramesAdvancing(45000);
+      if (!recovered) {
+        throw new EnvError(`Video failed to recover to live/advancing frames within 30s after 15s freeze for ${selectedDroneId}`);
+      }
+      videoFaultActive = false;
+    } finally {
+      if (videoFaultActive) {
+        await fetch(`${API_URL}/api/control/fault`, { method: 'DELETE' }).catch(() => undefined);
+      }
+    }
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();

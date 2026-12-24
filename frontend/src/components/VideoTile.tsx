@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { config } from '../config';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 import { playWhep, type WhepState } from './whep';
@@ -20,7 +21,7 @@ export function VideoTile() {
     return playWhep(video.url, el, setState);
   }, [enabled, video?.url]);
 
-  const label = !enabled ? 'off' : state === 'playing' ? 'live' : state;
+  const label = !enabled ? 'off' : state === 'playing' || config.bugFrozenVideoLive ? 'live' : state;
 
   return (
     <div className="video-tile">
