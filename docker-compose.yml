@@ -31,6 +31,7 @@ services:
       BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
       BUG_END_KEEPS_ACCESS: ${BUG_END_KEEPS_ACCESS:-false}
       BUG_NONOWNER_END: ${BUG_NONOWNER_END:-false}
+      BUG_PIN_DUPLICATE: ${BUG_PIN_DUPLICATE:-false}
     volumes:
       - ./backend/data:/app/backend/data
     healthcheck:

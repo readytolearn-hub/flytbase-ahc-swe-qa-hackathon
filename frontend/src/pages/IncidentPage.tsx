@@ -13,6 +13,7 @@ import {
 } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
 import {
+  addIncidentPin,
   createIncident,
   endIncident,
   getIncident,
@@ -21,6 +22,7 @@ import {
   getStoredParticipantId,
   joinIncident,
   leaveIncident,
+  sendIncidentMessage,
   setStoredOwnerToken,
   setStoredParticipantId,
   updateIncidentLocation,
@@ -95,6 +97,50 @@ function applyIncidentEvent(
         status: 'ended',
         endedAt: event.timestamp,
       };
+    case 'chat_message': {
+      const existing = prev.messages ?? [];
+      if (existing.some((m) => m.eventId === event.payload.eventId)) {
+        return { ...prev, seq: event.seq };
+      }
+      return {
+        ...prev,
+        seq: event.seq,
+        messages: [
+          ...existing,
+          {
+            id: event.payload.id,
+            eventId: event.payload.eventId,
+            fromParticipantId: event.payload.fromParticipantId,
+            toParticipantId: event.payload.toParticipantId,
+            text: event.payload.text,
+            timestamp: event.timestamp,
+            seq: event.seq,
+          },
+        ],
+      };
+    }
+    case 'pin': {
+      const existing = prev.pins ?? [];
+      if (existing.some((p) => p.id === event.payload.id)) {
+        return { ...prev, seq: event.seq };
+      }
+      return {
+        ...prev,
+        seq: event.seq,
+        pins: [
+          ...existing,
+          {
+            id: event.payload.id,
+            eventId: event.payload.eventId,
+            createdByParticipantId: event.payload.createdByParticipantId,
+            label: event.payload.label,
+            location: event.payload.location,
+            timestamp: event.timestamp,
+            seq: event.seq,
+          },
+        ],
+      };
+    }
     default:
       return { ...prev, seq: event.seq };
   }
@@ -250,6 +296,9 @@ export function IncidentPage() {
   const joiningRef = useRef(false);
   const [acting, setActing] = useState(false);
   const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null);
+  const [chatText, setChatText] = useState('');
+  const [chatRecipient, setChatRecipient] = useState('');
+  const [pinLabel, setPinLabel] = useState('');
   const [participantId, setParticipantId] = useState<string | null>(() =>
     incidentId ? getStoredParticipantId(incidentId) : null,
   );
@@ -268,7 +317,7 @@ export function IncidentPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await getIncident(incidentId, token, storedOwnerToken);
+      const res = await getIncident(incidentId, token, storedOwnerToken, sessionId);
       setIncident(res.incident);
     } catch (err) {
       setIncident(null);
@@ -276,7 +325,7 @@ export function IncidentPage() {
     } finally {
       setLoading(false);
     }
-  }, [incidentId, token]);
+  }, [incidentId, token, sessionId]);
 
   useEffect(() => {
     if (!incidentId) return;
@@ -290,7 +339,7 @@ export function IncidentPage() {
     if (!incidentId || !socketToken) return;
     const socket = io(config.apiUrl, { transports: ['websocket', 'polling'] });
     const subscribe = () => {
-      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId, token: socketToken });
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId, token: socketToken, sessionId });
     };
     socket.on('connect', subscribe);
     socket.on(INCIDENT_SOCKET_EVENTS.EVENT, (event: PublicIncidentEvent) => {
@@ -300,7 +349,7 @@ export function IncidentPage() {
       socket.emit(INCIDENT_SOCKET_EVENTS.UNSUBSCRIBE, { incidentId });
       socket.disconnect();
     };
-  }, [incidentId, token, ownerToken]);
+  }, [incidentId, token, ownerToken, sessionId, participantId]);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -488,6 +537,74 @@ export function IncidentPage() {
     typeof v === 'boolean' ? (v ? 'Yes' : 'No') : 'Unavailable';
   const fmtTime = (v: number | undefined): string =>
     typeof v === 'number' && Number.isFinite(v) ? new Date(v).toLocaleTimeString() : 'Unavailable';
+
+  const projectedPins = useMemo(() => {
+    if (!fullIncident || !fullIncident.pins || fullIncident.pins.length === 0) return [];
+    const boundsPoints = mapMarkers.map((m) => m.location);
+    const bounds = computeBounds([...boundsPoints, ...fullIncident.pins.map((p) => p.location)]);
+    return fullIncident.pins.map((p) => {
+      const pt = projectToSvg(p.location, bounds, { width: SVG_W, height: SVG_H, pad: SVG_EDGE_PAD });
+      return { ...p, x: pt.x, y: pt.y };
+    });
+  }, [fullIncident, mapMarkers]);
+
+  async function handleSendMessage(e: FormEvent) {
+    e.preventDefault();
+    if (!incidentId || !currentParticipant || !chatText.trim() || acting) return;
+    setActionError(null);
+    setActing(true);
+    try {
+      const eventId = `chat_${crypto.randomUUID()}`;
+      const res = await sendIncidentMessage({
+        incidentId,
+        token,
+        sessionId,
+        eventId,
+        toParticipantId: chatRecipient || null,
+        text: chatText.trim(),
+      });
+      setChatText('');
+      setIncident((prev) => {
+        if (!prev || !isFullIncident(prev)) return prev;
+        const existing = prev.messages ?? [];
+        if (existing.some((m) => m.eventId === res.message.eventId)) return prev;
+        return { ...prev, messages: [...existing, res.message] };
+      });
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function handleAddPin(e: FormEvent) {
+    e.preventDefault();
+    if (!incidentId || !currentParticipant || !pinLabel.trim() || acting) return;
+    setActionError(null);
+    setActing(true);
+    try {
+      const eventId = `pin_${crypto.randomUUID()}`;
+      const res = await addIncidentPin({
+        incidentId,
+        token,
+        sessionId,
+        eventId,
+        label: pinLabel.trim(),
+        location: currentParticipant.location,
+      });
+      setPinLabel('');
+      setIncident((prev) => {
+        if (!prev || !isFullIncident(prev)) return prev;
+        const existing = prev.pins ?? [];
+        if (existing.some((p) => p.id === res.pin.id)) return prev;
+        return { ...prev, pins: [...existing, res.pin] };
+      });
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setActing(false);
+    }
+  }
 
   async function handleMoveMarker() {
     if (!incidentId || !currentParticipant || acting) return;
@@ -710,6 +827,24 @@ export function IncidentPage() {
                         )}
                       </g>
                     ))}
+                    {projectedPins.map((pin) => (
+                      <g key={pin.id} transform={`translate(${pin.x}, ${pin.y})`}>
+                        <title>
+                          Pin: {pin.label} ({pin.location.lat.toFixed(5)}, {pin.location.lng.toFixed(5)})
+                        </title>
+                        <rect
+                          data-testid="map-pin"
+                          data-event-id={pin.eventId}
+                          x="-4"
+                          y="-4"
+                          width="8"
+                          height="8"
+                          fill="#a855f7"
+                          stroke="#111113"
+                          strokeWidth="1"
+                        />
+                      </g>
+                    ))}
                   </svg>
                   {activeMarkerId && (() => {
                     const active = mapMarkers.find((m) => m.id === activeMarkerId);
@@ -872,6 +1007,103 @@ export function IncidentPage() {
                   )}
                 </div>
               </>
+            )}
+
+            {fullIncident && (
+              <div className="incident-collab-grid">
+                <section className="incident-chat-box" data-testid="incident-chat">
+                  <h3>Chat</h3>
+                  <ul className="incident-chat-list" data-testid="chat-messages">
+                    {(fullIncident.messages ?? []).map((msg) => {
+                      const fromName =
+                        fullIncident.participants.find((p) => p.participantId === msg.fromParticipantId)
+                          ?.displayName ?? msg.fromParticipantId;
+                      const toName = msg.toParticipantId
+                        ? fullIncident.participants.find((p) => p.participantId === msg.toParticipantId)
+                            ?.displayName ?? msg.toParticipantId
+                        : 'All';
+                      return (
+                        <li
+                          key={msg.id}
+                          className={`incident-chat-row${msg.toParticipantId ? ' direct' : ''}`}
+                          data-testid="chat-message"
+                          data-event-id={msg.eventId}
+                          data-direct={msg.toParticipantId ? 'true' : 'false'}
+                        >
+                          <div className="muted" style={{ fontSize: 10 }}>
+                            {fromName} → {toName}
+                          </div>
+                          <div>{msg.text}</div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {!isEnded && currentParticipant && (
+                    <form className="incident-inline-form" onSubmit={handleSendMessage}>
+                      <select
+                        className="incident-input"
+                        aria-label="Chat recipient"
+                        value={chatRecipient}
+                        onChange={(e) => setChatRecipient(e.target.value)}
+                      >
+                        <option value="">All</option>
+                        {fullIncident.participants
+                          .filter((p) => p.participantId !== currentParticipant.participantId)
+                          .map((p) => (
+                            <option key={p.participantId} value={p.participantId}>
+                              {p.displayName}
+                            </option>
+                          ))}
+                      </select>
+                      <input
+                        className="incident-input"
+                        type="text"
+                        aria-label="Chat message"
+                        value={chatText}
+                        onChange={(e) => setChatText(e.target.value)}
+                        placeholder="Message..."
+                      />
+                      <button className="btn btn-small" type="submit" disabled={acting || !chatText.trim()}>
+                        Send
+                      </button>
+                    </form>
+                  )}
+                </section>
+
+                <section className="incident-pin-box" data-testid="incident-pins">
+                  <h3>Map Pins ({(fullIncident.pins ?? []).length})</h3>
+                  <ul className="incident-chat-list" data-testid="pin-list">
+                    {(fullIncident.pins ?? []).map((pin) => (
+                      <li
+                        key={pin.id}
+                        className="incident-chat-row"
+                        data-testid="pin-list-item"
+                        data-event-id={pin.eventId}
+                      >
+                        <strong>{pin.label}</strong>{' '}
+                        <span className="muted" style={{ fontSize: 10 }}>
+                          {pin.location.lat.toFixed(5)}, {pin.location.lng.toFixed(5)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {!isEnded && currentParticipant && (
+                    <form className="incident-inline-form" onSubmit={handleAddPin}>
+                      <input
+                        className="incident-input"
+                        type="text"
+                        aria-label="Pin label"
+                        value={pinLabel}
+                        onChange={(e) => setPinLabel(e.target.value)}
+                        placeholder="Pin label..."
+                      />
+                      <button className="btn btn-small" type="submit" disabled={acting || !pinLabel.trim()}>
+                        Place pin
+                      </button>
+                    </form>
+                  )}
+                </section>
+              </div>
             )}
 
             {!isEnded && (currentParticipant || isOwner) && (

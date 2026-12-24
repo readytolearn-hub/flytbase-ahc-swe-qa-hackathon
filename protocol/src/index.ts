@@ -225,7 +225,35 @@ export interface LatLng {
 
 export type IncidentStatus = 'active' | 'ended';
 
-export type IncidentEventType = 'create' | 'join' | 'leave' | 'location' | 'end';
+export type IncidentEventType =
+  | 'create'
+  | 'join'
+  | 'leave'
+  | 'location'
+  | 'end'
+  | 'chat_message'
+  | 'pin';
+// Planned (deferred): zone, chat_ack, offline queue/reconnect sync.
+
+export interface ChatMessage {
+  id: string;
+  eventId: string;
+  fromParticipantId: string;
+  toParticipantId: string | null;
+  text: string;
+  timestamp: number;
+  seq: number;
+}
+
+export interface MapPin {
+  id: string;
+  eventId: string;
+  createdByParticipantId: string;
+  label: string;
+  location: LatLng;
+  timestamp: number;
+  seq: number;
+}
 
 export interface IncidentParticipant {
   participantId: string;
@@ -242,6 +270,8 @@ export interface Incident {
   location: LatLng;
   ownerParticipantId: string;
   participants: IncidentParticipant[];
+  messages?: ChatMessage[];
+  pins?: MapPin[];
   seq: number;
   createdAt: number;
   endedAt: number | null;
@@ -302,12 +332,36 @@ export type IncidentEndEvent = IncidentEventBase & {
   };
 };
 
+export type IncidentChatMessageEvent = IncidentEventBase & {
+  type: 'chat_message';
+  payload: {
+    id: string;
+    eventId: string;
+    fromParticipantId: string;
+    toParticipantId: string | null;
+    text: string;
+  };
+};
+
+export type IncidentPinEvent = IncidentEventBase & {
+  type: 'pin';
+  payload: {
+    id: string;
+    eventId: string;
+    createdByParticipantId: string;
+    label: string;
+    location: LatLng;
+  };
+};
+
 export type IncidentEvent =
   | IncidentCreateEvent
   | IncidentJoinEvent
   | IncidentLeaveEvent
   | IncidentLocationEvent
-  | IncidentEndEvent;
+  | IncidentEndEvent
+  | IncidentChatMessageEvent
+  | IncidentPinEvent;
 
 export type PublicIncidentEvent =
   | (IncidentEventBase & {
@@ -332,7 +386,9 @@ export type PublicIncidentEvent =
     })
   | IncidentLeaveEvent
   | IncidentLocationEvent
-  | IncidentEndEvent;
+  | IncidentEndEvent
+  | IncidentChatMessageEvent
+  | IncidentPinEvent;
 
 export interface CreateIncidentRequest {
   name: string;

@@ -491,6 +491,74 @@ async function main() {
       }
     }
 
+    // 3e. Chat privacy (direct B->A hidden from C, All visible in all), pin dedup, late joiner (Context D)
+    record('chat-privacy', 'direct B->A visible in A & B, hidden from C; All visible in A, B, C', 'sending chat messages from Context B');
+    const dmText = `DM-${timestamp}`;
+    const allText = `ALL-${timestamp}`;
+    await pageB.getByLabel('Chat recipient').selectOption({ label: 'Alice' });
+    await pageB.getByLabel('Chat message').fill(dmText);
+    await pageB.locator('[data-testid="incident-chat"] button[type="submit"]').click();
+    await expect(pageA.locator('[data-testid="chat-message"]', { hasText: dmText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageB.locator('[data-testid="chat-message"]', { hasText: dmText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageC.locator('[data-testid="chat-message"]', { hasText: dmText })).toHaveCount(0);
+
+    await pageB.getByLabel('Chat recipient').selectOption('');
+    await pageB.getByLabel('Chat message').fill(allText);
+    await pageB.locator('[data-testid="incident-chat"] button[type="submit"]').click();
+    await expect(pageA.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageB.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageC.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
+
+    record('pin-dedup', 'sending same pin eventId twice yields exactly 1 map pin', 'posting duplicate pin eventId');
+    const pinEventId = `pin-dedup-${timestamp}`;
+    const pinLabel = `LZ-${timestamp.slice(-6)}`;
+    const pinPostResult = await pageB.evaluate(
+      async ({ apiUrl, incidentId, token, pinEventId, pinLabel }) => {
+        const sessionId = sessionStorage.getItem('incident_session_id');
+        const body = JSON.stringify({
+          token,
+          sessionId,
+          eventId: pinEventId,
+          label: pinLabel,
+          location: { lat: 18.5613, lng: 73.697 },
+        });
+        const r1 = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/pins`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        });
+        const r2 = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/pins`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        });
+        return { s1: r1.status, s2: r2.status };
+      },
+      { apiUrl: API_URL, incidentId, token, pinEventId, pinLabel },
+    );
+    if (pinPostResult.s1 !== 200 || pinPostResult.s2 !== 200) {
+      throw new Error(`Expected 200 for pin posts, got ${JSON.stringify(pinPostResult)}`);
+    }
+    const matchingPins = pageA.locator(`[data-testid="map-pin"][data-event-id="${pinEventId}"]`);
+    await expect(matchingPins).toHaveCount(1, { timeout: TIMEOUT });
+
+    record('late-joiner-replay', 'late joiner sees All message and pin in order, never direct message', 'opening Context D');
+    const contextD = await browser.newContext();
+    try {
+      const pageD = await contextD.newPage();
+      await pageD.goto(inviteUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await pageD.getByLabel('Display name').fill('Dana');
+      await pageD.getByRole('button', { name: 'Join Incident' }).click();
+      await expect(pageD.getByRole('button', { name: 'Leave' })).toBeVisible({ timeout: TIMEOUT });
+      await expect(pageD.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
+      await expect(pageD.locator('[data-testid="chat-message"]', { hasText: dmText })).toHaveCount(0);
+      await expect(pageD.locator(`[data-testid="map-pin"][data-event-id="${pinEventId}"]`)).toHaveCount(1, {
+        timeout: TIMEOUT,
+      });
+    } finally {
+      await contextD.close();
+    }
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();

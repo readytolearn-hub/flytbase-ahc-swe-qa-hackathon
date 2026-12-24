@@ -14,6 +14,7 @@ export interface SocketDeps {
   /** Set after construction so the controller can kick sockets through the hub. */
   faults?: () => FaultController | undefined;
   verifyIncidentAccess?: (incidentId: string, token: unknown) => boolean;
+  resolveIncidentParticipant?: (incidentId: string, sessionId: unknown) => string | null;
 }
 
 export interface SocketHub {
@@ -22,11 +23,20 @@ export interface SocketHub {
   kickClients: () => void;
   kickSimulator: () => void;
   broadcastIncidentEvent: (incidentId: string, event: PublicIncidentEvent) => void;
+  emitIncidentEventToParticipants: (
+    incidentId: string,
+    participantIds: string[],
+    event: PublicIncidentEvent,
+  ) => void;
   closeIncidentRoom: (incidentId: string) => void;
 }
 
 export function incidentRoom(incidentId: string): string {
   return `incident:${incidentId}`;
+}
+
+export function incidentParticipantRoom(incidentId: string, participantId: string): string {
+  return `incident:${incidentId}:p:${participantId}`;
 }
 
 export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHub {
@@ -73,7 +83,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     socket.on(
       INCIDENT_SOCKET_EVENTS.SUBSCRIBE,
       (
-        payload: { incidentId?: unknown; token?: unknown } | undefined,
+        payload: { incidentId?: unknown; token?: unknown; sessionId?: unknown } | undefined,
         ack?: (res: { ok: boolean; error?: string }) => void,
       ) => {
         const incidentId = payload?.incidentId;
@@ -82,6 +92,10 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
           return;
         }
         socket.join(incidentRoom(incidentId));
+        const participantId = deps.resolveIncidentParticipant?.(incidentId, payload?.sessionId);
+        if (participantId) {
+          socket.join(incidentParticipantRoom(incidentId, participantId));
+        }
         ack?.({ ok: true });
       },
     );
@@ -90,7 +104,11 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       INCIDENT_SOCKET_EVENTS.UNSUBSCRIBE,
       (payload: { incidentId?: unknown } | undefined) => {
         if (typeof payload?.incidentId === 'string') {
+          const prefix = `${incidentRoom(payload.incidentId)}:p:`;
           socket.leave(incidentRoom(payload.incidentId));
+          for (const r of socket.rooms) {
+            if (r.startsWith(prefix)) socket.leave(r);
+          }
         }
       },
     );
@@ -118,8 +136,24 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     broadcastIncidentEvent: (incidentId: string, event: PublicIncidentEvent) => {
       io.of('/').to(incidentRoom(incidentId)).emit(INCIDENT_SOCKET_EVENTS.EVENT, event);
     },
+    emitIncidentEventToParticipants: (
+      incidentId: string,
+      participantIds: string[],
+      event: PublicIncidentEvent,
+    ) => {
+      const rooms = [...new Set(participantIds)].map((pid) =>
+        incidentParticipantRoom(incidentId, pid),
+      );
+      if (rooms.length === 0) return;
+      io.of('/').to(rooms).emit(INCIDENT_SOCKET_EVENTS.EVENT, event);
+    },
     closeIncidentRoom: (incidentId: string) => {
-      io.of('/').in(incidentRoom(incidentId)).socketsLeave(incidentRoom(incidentId));
+      const room = incidentRoom(incidentId);
+      const prefix = `${room}:p:`;
+      io.of('/').in(room).socketsLeave(room);
+      for (const r of [...io.of('/').adapter.rooms.keys()]) {
+        if (r.startsWith(prefix)) io.of('/').in(r).socketsLeave(r);
+      }
     },
   };
 }

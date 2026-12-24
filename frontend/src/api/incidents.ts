@@ -1,9 +1,11 @@
 import type {
+  ChatMessage,
   CreateIncidentResponse,
   EndedIncidentSummary,
   Incident,
   JoinIncidentResponse,
   LatLng,
+  MapPin,
 } from '@cockpit/protocol';
 import { apiFetch } from './client';
 
@@ -55,9 +57,11 @@ export function getIncident(
   incidentId: string,
   token: string,
   ownerToken?: string | null,
+  sessionId?: string | null,
 ): Promise<{ incident: Incident | EndedIncidentSummary }> {
   const headers: Record<string, string> = {};
   if (ownerToken) headers['x-owner-token'] = ownerToken;
+  if (sessionId) headers['x-session-id'] = sessionId;
   return apiFetch<{ incident: Incident | EndedIncidentSummary }>(
     `/api/incidents/${encodeURIComponent(incidentId)}?token=${encodeURIComponent(token)}`,
     { headers },
@@ -131,6 +135,52 @@ export function endIncident(params: {
       body: {
         ownerToken: params.ownerToken,
         token: params.token,
+      },
+    },
+  );
+}
+
+export function sendIncidentMessage(params: {
+  incidentId: string;
+  token: string;
+  sessionId: string;
+  eventId: string;
+  toParticipantId?: string | null;
+  text: string;
+}): Promise<{ message: ChatMessage }> {
+  return apiFetch<{ message: ChatMessage }>(
+    `/api/incidents/${encodeURIComponent(params.incidentId)}/messages`,
+    {
+      method: 'POST',
+      body: {
+        token: params.token,
+        sessionId: params.sessionId,
+        eventId: params.eventId,
+        toParticipantId: params.toParticipantId ?? undefined,
+        text: params.text,
+      },
+    },
+  );
+}
+
+export function addIncidentPin(params: {
+  incidentId: string;
+  token: string;
+  sessionId: string;
+  eventId: string;
+  label: string;
+  location: LatLng;
+}): Promise<{ pin: MapPin }> {
+  return apiFetch<{ pin: MapPin }>(
+    `/api/incidents/${encodeURIComponent(params.incidentId)}/pins`,
+    {
+      method: 'POST',
+      body: {
+        token: params.token,
+        sessionId: params.sessionId,
+        eventId: params.eventId,
+        label: params.label,
+        location: params.location,
       },
     },
   );

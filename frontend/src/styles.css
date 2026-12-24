@@ -189,6 +189,14 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .incident-detail-row dt { color: var(--text-2); }
 .incident-detail-row dd { margin: 0; color: var(--text-1); text-align: right; }
 .incident-drone-detail .video-tile { position: static; left: auto; bottom: auto; width: 100%; max-width: 480px; z-index: auto; }
+.incident-collab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.incident-chat-box, .incident-pin-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 6px; border: 1px solid var(--outline-primary); background: var(--bg-level-2); min-width: 0; }
+.incident-chat-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; font-size: 12px; }
+.incident-chat-row { padding: 6px 8px; border-radius: 6px; background: var(--bg-default); border: 1px solid var(--outline-primary); }
+.incident-chat-row.direct { border-color: var(--primary-100); }
+.incident-inline-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.incident-inline-form .incident-input { flex: 1 1 120px; width: auto; }
+@media (max-width: 720px) { .incident-collab-grid { grid-template-columns: 1fr; } }
 
 .freshness-badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; text-transform: none; letter-spacing: 0; color: #fff; }
 .freshness-live { background: #16a34a; }

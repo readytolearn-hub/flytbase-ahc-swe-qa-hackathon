@@ -2,11 +2,13 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
+  ChatMessage,
   EndedIncidentSummary,
   Incident,
   IncidentEvent,
   IncidentParticipant,
   LatLng,
+  MapPin,
   PublicIncidentEvent,
 } from '@cockpit/protocol';
 
@@ -53,6 +55,10 @@ interface StoredIncident {
   ownerParticipantId: string;
   ownerSessionId: string;
   participants: StoredParticipant[];
+  messages: ChatMessage[];
+  pins: MapPin[];
+  seenChatEventIds: Set<string>;
+  seenPinEventIds: Set<string>;
   seq: number;
   createdAt: number;
   endedAt: number | null;
@@ -72,6 +78,7 @@ export interface IncidentStoreOptions {
   bugDuplicateJoin?: boolean;
   bugEndKeepsAccess?: boolean;
   bugNonownerEnd?: boolean;
+  bugPinDuplicate?: boolean;
 }
 
 function hashToken(token: string): string {
@@ -118,6 +125,8 @@ export function toPublicIncidentEvent(event: IncidentEvent): PublicIncidentEvent
     case 'leave':
     case 'location':
     case 'end':
+    case 'chat_message':
+    case 'pin':
       return event;
   }
 }
@@ -127,6 +136,7 @@ export class IncidentStore {
   private readonly bugDuplicateJoin: boolean;
   private readonly bugEndKeepsAccess: boolean;
   private readonly bugNonownerEnd: boolean;
+  private readonly bugPinDuplicate: boolean;
   private readonly incidents = new Map<string, StoredIncident>();
 
   constructor(opts: IncidentStoreOptions) {
@@ -135,6 +145,7 @@ export class IncidentStore {
     this.bugDuplicateJoin = Boolean(opts.bugDuplicateJoin);
     this.bugEndKeepsAccess = Boolean(opts.bugEndKeepsAccess);
     this.bugNonownerEnd = Boolean(opts.bugNonownerEnd);
+    this.bugPinDuplicate = Boolean(opts.bugPinDuplicate);
     this.replayLog();
   }
 
@@ -186,6 +197,10 @@ export class IncidentStore {
           ownerParticipantId: owner.participantId,
           ownerSessionId: owner.sessionId,
           participants: [owner],
+          messages: [],
+          pins: [],
+          seenChatEventIds: new Set<string>(),
+          seenPinEventIds: new Set<string>(),
           seq: event.seq,
           createdAt: event.timestamp,
           endedAt: null,
@@ -233,10 +248,48 @@ export class IncidentStore {
         inc.endedAt = event.timestamp;
         break;
       }
+      case 'chat_message': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        inc.seenChatEventIds.add(event.payload.eventId);
+        inc.messages.push({
+          id: event.payload.id,
+          eventId: event.payload.eventId,
+          fromParticipantId: event.payload.fromParticipantId,
+          toParticipantId: event.payload.toParticipantId,
+          text: event.payload.text,
+          timestamp: event.timestamp,
+          seq: event.seq,
+        });
+        break;
+      }
+      case 'pin': {
+        const inc = this.incidents.get(event.incidentId);
+        if (!inc) return;
+        inc.seq = event.seq;
+        inc.seenPinEventIds.add(event.payload.eventId);
+        inc.pins.push({
+          id: event.payload.id,
+          eventId: event.payload.eventId,
+          createdByParticipantId: event.payload.createdByParticipantId,
+          label: event.payload.label,
+          location: event.payload.location,
+          timestamp: event.timestamp,
+          seq: event.seq,
+        });
+        break;
+      }
     }
   }
 
-  private toPublicIncident(inc: StoredIncident): Incident {
+  private toPublicIncident(inc: StoredIncident, viewerParticipantId?: string | null): Incident {
+    // Only return "All" messages when viewerParticipantId is absent — never leak directs.
+    const visibleMessages = inc.messages.filter((m) => {
+      if (m.toParticipantId === null) return true;
+      if (!viewerParticipantId) return false;
+      return m.fromParticipantId === viewerParticipantId || m.toParticipantId === viewerParticipantId;
+    });
     return {
       incidentId: inc.incidentId,
       name: inc.name,
@@ -244,10 +297,20 @@ export class IncidentStore {
       location: inc.location,
       ownerParticipantId: inc.ownerParticipantId,
       participants: inc.participants.map(({ sessionId: _s, ...p }) => p),
+      messages: visibleMessages,
+      pins: [...inc.pins],
       seq: inc.seq,
       createdAt: inc.createdAt,
       endedAt: inc.endedAt,
     };
+  }
+
+  participantIdForSession(incidentId: string, sessionId: unknown): string | null {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return null;
+    const inc = this.incidents.get(incidentId);
+    if (!inc) return null;
+    const trimmed = sessionId.trim();
+    return inc.participants.find((p) => p.sessionId === trimmed)?.participantId ?? null;
   }
 
   private isInviteToken(inc: StoredIncident, token: unknown): boolean {
@@ -288,6 +351,7 @@ export class IncidentStore {
     incidentId: string,
     token: unknown,
     ownerToken?: unknown,
+    sessionId?: unknown,
   ): Incident | EndedIncidentSummary {
     const inc = this.incidents.get(incidentId);
     if (!inc) throw new IncidentError(404, 'incident not found');
@@ -303,7 +367,8 @@ export class IncidentStore {
         endedAt: inc.endedAt,
       };
     }
-    return this.toPublicIncident(inc);
+    const viewerParticipantId = this.participantIdForSession(incidentId, sessionId);
+    return this.toPublicIncident(inc, viewerParticipantId);
   }
 
   create(params: {
@@ -560,5 +625,118 @@ export class IncidentStore {
       incident: this.toPublicIncident(inc),
       event: toPublicIncidentEvent(event),
     };
+  }
+
+  addMessage(params: {
+    incidentId: string;
+    token: unknown;
+    sessionId: unknown;
+    eventId: unknown;
+    toParticipantId?: unknown;
+    text: unknown;
+  }): {
+    message: ChatMessage;
+    event: PublicIncidentEvent | null;
+    recipientIds: string[] | null;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
+      throw new IncidentError(409, 'incident has ended');
+    }
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    if (!sessionId) throw new IncidentError(403, 'sessionId is required');
+    const sender = inc.participants.find((p) => p.sessionId === sessionId);
+    if (!sender) throw new IncidentError(403, 'caller is not a participant');
+
+    const eventId = typeof params.eventId === 'string' ? params.eventId.trim() : '';
+    if (!eventId) throw new IncidentError(400, 'eventId is required');
+    const text = typeof params.text === 'string' ? params.text.trim() : '';
+    if (!text) throw new IncidentError(400, 'message text is required');
+
+    const existing = inc.messages.find((m) => m.eventId === eventId);
+    if (existing) {
+      return { message: existing, event: null, recipientIds: null };
+    }
+
+    let toParticipantId: string | null = null;
+    if (typeof params.toParticipantId === 'string' && params.toParticipantId.trim().length > 0) {
+      const targetId = params.toParticipantId.trim();
+      if (!inc.participants.some((p) => p.participantId === targetId)) {
+        throw new IncidentError(404, 'recipient participant not found');
+      }
+      toParticipantId = targetId;
+    }
+
+    const id = `msg_${randomBytes(6).toString('hex')}`;
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'chat_message',
+      timestamp: Date.now(),
+      payload: {
+        id,
+        eventId,
+        fromParticipantId: sender.participantId,
+        toParticipantId,
+        text,
+      },
+    };
+    this.appendAndApply(event);
+    const message = inc.messages[inc.messages.length - 1]!;
+    return {
+      message,
+      event: toPublicIncidentEvent(event),
+      recipientIds: toParticipantId ? [sender.participantId, toParticipantId] : null,
+    };
+  }
+
+  addPin(params: {
+    incidentId: string;
+    token: unknown;
+    sessionId: unknown;
+    eventId: unknown;
+    label: unknown;
+    location: unknown;
+  }): {
+    pin: MapPin;
+    event: PublicIncidentEvent | null;
+  } {
+    const inc = this.requireAuthorized(params.incidentId, params.token);
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
+      throw new IncidentError(409, 'incident has ended');
+    }
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+    if (!sessionId) throw new IncidentError(403, 'sessionId is required');
+    const sender = inc.participants.find((p) => p.sessionId === sessionId);
+    if (!sender) throw new IncidentError(403, 'caller is not a participant');
+
+    const eventId = typeof params.eventId === 'string' ? params.eventId.trim() : '';
+    if (!eventId) throw new IncidentError(400, 'eventId is required');
+    const label = typeof params.label === 'string' ? params.label.trim() : '';
+    if (!label) throw new IncidentError(400, 'pin label is required');
+    const location = parseLatLng(params.location);
+
+    if (!this.bugPinDuplicate && inc.seenPinEventIds.has(eventId)) {
+      const existing = inc.pins.find((p) => p.eventId === eventId)!;
+      return { pin: existing, event: null };
+    }
+
+    const id = `pin_${randomBytes(6).toString('hex')}`;
+    const event: IncidentEvent = {
+      incidentId: inc.incidentId,
+      seq: inc.seq + 1,
+      type: 'pin',
+      timestamp: Date.now(),
+      payload: {
+        id,
+        eventId,
+        createdByParticipantId: sender.participantId,
+        label,
+        location,
+      },
+    };
+    this.appendAndApply(event);
+    const pin = inc.pins[inc.pins.length - 1]!;
+    return { pin, event: toPublicIncidentEvent(event) };
   }
 }

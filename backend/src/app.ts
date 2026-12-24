@@ -26,6 +26,7 @@ export interface AppOptions {
   bugDuplicateJoin?: boolean;
   bugEndKeepsAccess?: boolean;
   bugNonownerEnd?: boolean;
+  bugPinDuplicate?: boolean;
 }
 
 const backendRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,6 +43,7 @@ export function createApp(opts: AppOptions) {
     bugDuplicateJoin: opts.bugDuplicateJoin,
     bugEndKeepsAccess: opts.bugEndKeepsAccess,
     bugNonownerEnd: opts.bugNonownerEnd,
+    bugPinDuplicate: opts.bugPinDuplicate,
   });
   const startedAt = Date.now();
   let simConnected = false;
@@ -63,6 +65,8 @@ export function createApp(opts: AppOptions) {
     },
     faults: () => faults,
     verifyIncidentAccess: (incidentId, token) => incidents.verifyAccess(incidentId, token),
+    resolveIncidentParticipant: (incidentId, sessionId) =>
+      incidents.participantIdForSession(incidentId, sessionId),
   });
 
   const video = new VideoController({
@@ -112,6 +116,7 @@ export function createApp(opts: AppOptions) {
     incidentRouter({
       store: incidents,
       broadcastEvent: hub.broadcastIncidentEvent,
+      emitToParticipants: hub.emitIncidentEventToParticipants,
       closeRoom: hub.closeIncidentRoom,
       bugEndKeepsAccess: opts.bugEndKeepsAccess,
     }),

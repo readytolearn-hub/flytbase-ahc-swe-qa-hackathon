@@ -5,6 +5,11 @@ import { IncidentError, type IncidentStore } from './store.js';
 export interface IncidentRouterDeps {
   store: IncidentStore;
   broadcastEvent: (incidentId: string, event: PublicIncidentEvent) => void;
+  emitToParticipants: (
+    incidentId: string,
+    participantIds: string[],
+    event: PublicIncidentEvent,
+  ) => void;
   closeRoom: (incidentId: string) => void;
   bugEndKeepsAccess?: boolean;
 }
@@ -20,6 +25,14 @@ function extractOwnerToken(req: Request): unknown {
       ? (req.body as { ownerToken?: unknown }).ownerToken
       : undefined;
   return bodyOwnerToken ?? req.get('x-owner-token');
+}
+
+function extractSessionId(req: Request): unknown {
+  const bodySession =
+    req.body && typeof req.body === 'object'
+      ? (req.body as { sessionId?: unknown }).sessionId
+      : undefined;
+  return bodySession ?? req.get('x-session-id') ?? req.query.sessionId;
 }
 
 function handleError(res: Response, err: unknown): void {
@@ -58,7 +71,8 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
     try {
       const token = extractToken(req);
       const ownerToken = extractOwnerToken(req);
-      const incident = deps.store.get(req.params.incidentId, token, ownerToken);
+      const sessionId = extractSessionId(req);
+      const incident = deps.store.get(req.params.incidentId, token, ownerToken, sessionId);
       res.json({ incident });
     } catch (err) {
       handleError(res, err);
@@ -149,6 +163,62 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
         deps.closeRoom(req.params.incidentId);
       }
       res.json({ incident: result.incident });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:incidentId/messages', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const sessionId = extractSessionId(req);
+      const { eventId, toParticipantId, text } = (req.body ?? {}) as {
+        eventId?: unknown;
+        toParticipantId?: unknown;
+        text?: unknown;
+      };
+      const result = deps.store.addMessage({
+        incidentId: req.params.incidentId,
+        token,
+        sessionId,
+        eventId,
+        toParticipantId,
+        text,
+      });
+      if (result.event) {
+        if (result.recipientIds) {
+          deps.emitToParticipants(req.params.incidentId, result.recipientIds, result.event);
+        } else {
+          deps.broadcastEvent(req.params.incidentId, result.event);
+        }
+      }
+      res.json({ message: result.message });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:incidentId/pins', (req, res) => {
+    try {
+      const token = extractToken(req);
+      const sessionId = extractSessionId(req);
+      const { eventId, label, location } = (req.body ?? {}) as {
+        eventId?: unknown;
+        label?: unknown;
+        location?: unknown;
+      };
+      const result = deps.store.addPin({
+        incidentId: req.params.incidentId,
+        token,
+        sessionId,
+        eventId,
+        label,
+        location,
+      });
+      if (result.event) {
+        deps.broadcastEvent(req.params.incidentId, result.event);
+      }
+      res.json({ pin: result.pin });
     } catch (err) {
       handleError(res, err);
     }

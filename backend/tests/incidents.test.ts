@@ -21,6 +21,7 @@ async function startTestApp(opts: {
   bugDuplicateJoin?: boolean;
   bugNonownerEnd?: boolean;
   bugEndKeepsAccess?: boolean;
+  bugPinDuplicate?: boolean;
 }) {
   const app = createApp({
     simSharedSecret: 'sim-secret',
@@ -35,6 +36,7 @@ async function startTestApp(opts: {
     bugDuplicateJoin: opts.bugDuplicateJoin ?? false,
     bugNonownerEnd: opts.bugNonownerEnd ?? false,
     bugEndKeepsAccess: opts.bugEndKeepsAccess ?? false,
+    bugPinDuplicate: opts.bugPinDuplicate ?? false,
   });
   cleanupApps.push(app);
   await new Promise<void>((r) => app.httpServer.listen(0, r));
@@ -512,5 +514,125 @@ describe('incidents core', () => {
     expect(ownerSubEnded).toEqual({ ok: false, error: 'unauthorized' });
 
     socket.disconnect();
+  });
+
+  it('enforces direct message privacy, deduplicates chat & pins by eventId, and replays to late joiners', async () => {
+    const dataDir = makeTempDir();
+    const { app, baseUrl } = await startTestApp({ dataDir });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Collab Test', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken, participantId: aliceId } = created.body;
+
+    const bobJoin = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Bob', sessionId: 'sess-b' });
+    const bobId = bobJoin.body.participant.participantId;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Charlie', sessionId: 'sess-c' });
+
+    const sockA = await connectSocket(baseUrl);
+    const sockB = await connectSocket(baseUrl);
+    const sockC = await connectSocket(baseUrl);
+    const evA: PublicIncidentEvent[] = [];
+    const evB: PublicIncidentEvent[] = [];
+    const evC: PublicIncidentEvent[] = [];
+    sockA.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evA.push(e));
+    sockB.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evB.push(e));
+    sockC.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evC.push(e));
+
+    await new Promise((r) => sockA.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-a' }, r));
+    await new Promise((r) => sockB.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-b' }, r));
+    await new Promise((r) => sockC.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-c' }, r));
+
+    // Direct message Bob -> Alice (sent twice with same eventId)
+    const dm1 = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'evt-dm-1', toParticipantId: aliceId, text: 'secret-dm' });
+    const dmDup = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'evt-dm-1', toParticipantId: aliceId, text: 'secret-dm' });
+    expect(dm1.status).toBe(200);
+    expect(dmDup.status).toBe(200);
+    expect(dmDup.body.message.id).toBe(dm1.body.message.id);
+
+    // All-to-all message from Bob
+    const allMsg = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'evt-all-1', text: 'hello-all' });
+    expect(allMsg.status).toBe(200);
+
+    // Duplicate pin with same eventId
+    const p1 = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'evt-pin-1', label: 'LZ Alpha', location: { lat: 18.561, lng: 73.697 } });
+    const p2 = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'evt-pin-1', label: 'LZ Alpha', location: { lat: 18.561, lng: 73.697 } });
+    expect(p1.status).toBe(200);
+    expect(p2.body.pin.id).toBe(p1.body.pin.id);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Socket privacy: A and B received direct msg; C did NOT
+    expect(evA.filter((e) => e.type === 'chat_message' && e.payload.text === 'secret-dm')).toHaveLength(1);
+    expect(evB.filter((e) => e.type === 'chat_message' && e.payload.text === 'secret-dm')).toHaveLength(1);
+    expect(evC.filter((e) => e.type === 'chat_message' && e.payload.text === 'secret-dm')).toHaveLength(0);
+    expect(evC.filter((e) => e.type === 'chat_message' && e.payload.text === 'hello-all')).toHaveLength(1);
+
+    // HTTP GET without sessionId returns only All messages and pins (never directs)
+    const getNoSession = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .query({ token: inviteToken });
+    expect(getNoSession.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['hello-all']);
+    expect(getNoSession.body.incident.pins).toHaveLength(1);
+
+    // Late joiner (Dave) sees All + pin in order, never the direct message
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Dave', sessionId: 'sess-d' });
+    const getDave = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-d')
+      .query({ token: inviteToken });
+    expect(getDave.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['hello-all']);
+    expect(getDave.body.incident.pins).toHaveLength(1);
+
+    // Alice sees direct + All
+    const getAlice = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-a')
+      .query({ token: inviteToken });
+    expect(getAlice.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['secret-dm', 'hello-all']);
+    expect(bobId).toBeTruthy();
+
+    sockA.disconnect();
+    sockB.disconnect();
+    sockC.disconnect();
+  });
+
+  it('allows duplicate pin with same eventId when BUG_PIN_DUPLICATE is enabled', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir, bugPinDuplicate: true });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Bug Pin Dup', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken } = created.body;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'pin-evt-x', label: 'Marker X', location: { lat: 18.561, lng: 73.697 } });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'pin-evt-x', label: 'Marker X', location: { lat: 18.561, lng: 73.697 } });
+
+    const fetched = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .query({ token: inviteToken });
+    expect(fetched.body.incident.pins).toHaveLength(2);
   });
 });
