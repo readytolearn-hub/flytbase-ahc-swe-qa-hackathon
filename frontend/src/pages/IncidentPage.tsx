@@ -37,6 +37,7 @@ function isFullIncident(inc: Incident | EndedIncidentSummary): inc is Incident {
 function applyIncidentEvent(
   prev: Incident | EndedIncidentSummary,
   event: PublicIncidentEvent,
+  isOwnerSession: boolean,
 ): Incident | EndedIncidentSummary {
   if (!isFullIncident(prev)) return prev;
   if (event.incidentId !== prev.incidentId || event.seq <= prev.seq) return prev;
@@ -74,6 +75,13 @@ function applyIncidentEvent(
         participants: prev.participants.filter((p) => p.participantId !== event.payload.participantId),
       };
     case 'end':
+      if (!isOwnerSession) {
+        return {
+          incidentId: prev.incidentId,
+          status: 'ended',
+          endedAt: event.timestamp,
+        };
+      }
       return {
         ...prev,
         seq: event.seq,
@@ -277,13 +285,13 @@ export function IncidentPage() {
     };
     socket.on('connect', subscribe);
     socket.on(INCIDENT_SOCKET_EVENTS.EVENT, (event: PublicIncidentEvent) => {
-      setIncident((prev) => (prev ? applyIncidentEvent(prev, event) : prev));
+      setIncident((prev) => (prev ? applyIncidentEvent(prev, event, Boolean(ownerToken)) : prev));
     });
     return () => {
       socket.emit(INCIDENT_SOCKET_EVENTS.UNSUBSCRIBE, { incidentId });
       socket.disconnect();
     };
-  }, [incidentId, token]);
+  }, [incidentId, token, ownerToken]);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
