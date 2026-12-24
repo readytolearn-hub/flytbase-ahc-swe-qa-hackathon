@@ -473,4 +473,44 @@ describe('incidents core', () => {
     expect(fetched.body.incident.participants).toHaveLength(2);
     expect(fetched.body.incident.seq).toBe(2);
   });
+
+  it('accepts ownerToken on incident:subscribe while active, rejects random token and post-end invite/owner tokens', async () => {
+    const dataDir = makeTempDir();
+    const { app, baseUrl } = await startTestApp({ dataDir });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Owner Socket Auth', displayName: 'Alice', sessionId: 'sess-owner' });
+    expect(created.status).toBe(201);
+    const { incident, inviteToken, ownerToken } = created.body;
+
+    const socket = await connectSocket(baseUrl);
+
+    const randomSub = await new Promise<{ ok: boolean; error?: string }>((r) =>
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: 'random-bad-token' }, r),
+    );
+    expect(randomSub).toEqual({ ok: false, error: 'unauthorized' });
+
+    const ownerSubActive = await new Promise<{ ok: boolean }>((r) =>
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: ownerToken }, r),
+    );
+    expect(ownerSubActive.ok).toBe(true);
+
+    const ended = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/end`)
+      .send({ ownerToken });
+    expect(ended.status).toBe(200);
+
+    const inviteSubEnded = await new Promise<{ ok: boolean; error?: string }>((r) =>
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken }, r),
+    );
+    expect(inviteSubEnded).toEqual({ ok: false, error: 'unauthorized' });
+
+    const ownerSubEnded = await new Promise<{ ok: boolean; error?: string }>((r) =>
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: ownerToken }, r),
+    );
+    expect(ownerSubEnded).toEqual({ ok: false, error: 'unauthorized' });
+
+    socket.disconnect();
+  });
 });

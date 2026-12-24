@@ -280,6 +280,7 @@ export class IncidentStore {
     const inc = this.incidents.get(incidentId);
     if (!inc) return false;
     if (inc.status === 'ended' && !this.bugEndKeepsAccess) return false;
+    if (this.isOwnerToken(inc, token)) return true;
     return this.isInviteToken(inc, token);
   }
 

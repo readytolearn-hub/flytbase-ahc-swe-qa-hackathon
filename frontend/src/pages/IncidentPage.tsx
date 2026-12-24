@@ -285,10 +285,11 @@ export function IncidentPage() {
   }, [incidentId, loadIncident]);
 
   useEffect(() => {
-    if (!incidentId || !token) return;
+    const socketToken = token || ownerToken;
+    if (!incidentId || !socketToken) return;
     const socket = io(config.apiUrl, { transports: ['websocket', 'polling'] });
     const subscribe = () => {
-      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId, token });
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId, token: socketToken });
     };
     socket.on('connect', subscribe);
     socket.on(INCIDENT_SOCKET_EVENTS.EVENT, (event: PublicIncidentEvent) => {
@@ -393,7 +394,7 @@ export function IncidentPage() {
 
   const fullIncident = incident && isFullIncident(incident) ? incident : null;
   const currentParticipant = fullIncident?.participants.find((p) => p.participantId === participantId) ?? null;
-  const isOwner = Boolean(ownerToken && fullIncident && participantId && participantId === fullIncident.ownerParticipantId);
+  const isOwner = Boolean(ownerToken);
   const isEnded = incident?.status === 'ended';
 
   // Read-only drone telemetry from existing store (never stored in incident state).
@@ -658,7 +659,7 @@ export function IncidentPage() {
                             )}
                           </>
                         ) : (
-                          <circle r="5" fill="#6d8ad3" />
+                          <circle data-testid="participant-marker" r="5" fill="#6d8ad3" />
                         )}
                         {m.shortLabel && (
                           <text x="9" y={m.labelDy} fontSize="9" fill="#ffffffd6">

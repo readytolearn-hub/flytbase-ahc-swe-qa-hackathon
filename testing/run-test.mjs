@@ -35,7 +35,7 @@ async function assertInvariants(pages, expectedNames, step, record) {
 
     record(step, `Context ${label} SVG participant markers === ${expectedNames.length}`, 'pending');
     await expect
-      .poll(async () => page.locator('.incident-svg circle').count(), {
+      .poll(async () => page.locator('[data-testid="participant-marker"]').count(), {
         timeout: TIMEOUT,
         message: `Context ${label} SVG participant marker count mismatch`,
       })
