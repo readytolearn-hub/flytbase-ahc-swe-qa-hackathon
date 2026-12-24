@@ -447,6 +447,18 @@ export function IncidentPage() {
 
   const mapMarkers = useMemo(() => {
     if (!fullIncident) return [];
+    let renderedDrones = droneMarkers;
+    if (config.bugDroneSwap) {
+      const d1 = droneMarkers.find((d) => d.id === 'drone-1');
+      const d2 = droneMarkers.find((d) => d.id === 'drone-2');
+      if (d1 && d2) {
+        renderedDrones = droneMarkers.map((d) => {
+          if (d.id === 'drone-1') return { ...d, location: d2.location };
+          if (d.id === 'drone-2') return { ...d, location: d1.location };
+          return d;
+        });
+      }
+    }
     const list: MapMarker[] = [
       { id: 'incident-point', label: fullIncident.name, kind: 'incident', location: fullIncident.location },
       ...fullIncident.participants.map((p) => ({
@@ -455,7 +467,7 @@ export function IncidentPage() {
         kind: 'participant' as const,
         location: p.location,
       })),
-      ...droneMarkers,
+      ...renderedDrones,
     ];
     return projectMarkers(list);
   }, [fullIncident, droneMarkers]);
@@ -654,6 +666,10 @@ export function IncidentPage() {
                     {mapMarkers.map((m) => (
                       <g
                         key={m.id}
+                        data-testid={m.kind === 'drone' ? 'drone-marker' : undefined}
+                        data-device-id={m.kind === 'drone' ? m.id : undefined}
+                        data-lat={m.kind === 'drone' ? String(m.location.lat) : undefined}
+                        data-lng={m.kind === 'drone' ? String(m.location.lng) : undefined}
                         transform={`translate(${m.x}, ${m.y})`}
                         onClick={() => {
                           setActiveMarkerId((prev) => (prev === m.id ? null : m.id));

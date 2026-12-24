@@ -209,6 +209,68 @@ async function main() {
       record,
     );
 
+    // 3a. Verify rendered SVG drone marker positions match real simulator coordinates
+    // (drones are stationary on dock before any flight commands/faults).
+    record('drone-marker-positions', 'each drone marker data-lat/lng matches /api/control/state within 0.0001°', 'fetching /api/control/state');
+    const stateRes = await fetch(`${API_URL}/api/control/state`);
+    if (!stateRes.ok) {
+      throw new EnvError(`Failed to fetch /api/control/state: HTTP ${stateRes.status}`);
+    }
+    const simState = await stateRes.json();
+    const droneEntries = Object.entries(simState?.drones ?? {});
+    if (droneEntries.length === 0) {
+      throw new EnvError('No drones returned from /api/control/state');
+    }
+
+    const expectedPositions = droneEntries.map(([id, d]) => ({
+      id,
+      lat: Number(d.latitude),
+      lng: Number(d.longitude),
+    }));
+    const lats = expectedPositions.map((p) => p.lat);
+    const lngs = expectedPositions.map((p) => p.lng);
+    const spreadOk =
+      Math.max(...lats) - Math.min(...lats) > 0.0001 ||
+      Math.max(...lngs) - Math.min(...lngs) > 0.0001;
+    if (!spreadOk) {
+      record('drone-marker-positions', 'distinct expected drone positions (>0.0001° spread)', expectedPositions);
+      throw new Error(`Expected drone positions are not distinct: ${JSON.stringify(expectedPositions)}`);
+    }
+
+    const TOLERANCE_DEG = 0.0001;
+    const positionResults = [];
+    const mismatches = [];
+    for (const exp of expectedPositions) {
+      const marker = pageA.locator(`[data-testid="drone-marker"][data-device-id="${exp.id}"]`);
+      await expect(marker).toBeVisible({ timeout: TIMEOUT });
+      const actualLat = Number(await marker.getAttribute('data-lat'));
+      const actualLng = Number(await marker.getAttribute('data-lng'));
+      const dLat = Math.abs(actualLat - exp.lat);
+      const dLng = Math.abs(actualLng - exp.lng);
+      const entry = {
+        id: exp.id,
+        expected: { lat: exp.lat, lng: exp.lng },
+        actual: { lat: actualLat, lng: actualLng },
+        delta: { lat: Number(dLat.toFixed(6)), lng: Number(dLng.toFixed(6)) },
+      };
+      positionResults.push(entry);
+      if (
+        !Number.isFinite(actualLat) ||
+        !Number.isFinite(actualLng) ||
+        dLat > TOLERANCE_DEG ||
+        dLng > TOLERANCE_DEG
+      ) {
+        mismatches.push(entry);
+      }
+    }
+
+    if (mismatches.length > 0) {
+      record('drone-marker-positions', `all drone markers within ${TOLERANCE_DEG}° of /api/control/state`, positionResults);
+      throw new Error(
+        `Drone marker position mismatch: ${JSON.stringify(mismatches)}`,
+      );
+    }
+
     const urlObj = new URL(inviteUrl);
     const incidentId = urlObj.pathname.split('/').pop();
     const token = urlObj.searchParams.get('token');

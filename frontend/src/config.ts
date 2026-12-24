@@ -13,6 +13,7 @@ declare global {
       bugDuplicateJoin?: string;
       bugStaleAsLive?: string;
       bugFrozenVideoLive?: string;
+      bugDroneSwap?: string;
     };
   }
 }
@@ -39,4 +40,5 @@ export const config = {
   bugDuplicateJoin: (w.bugDuplicateJoin ?? import.meta.env.VITE_BUG_DUPLICATE_JOIN) === 'true',
   bugStaleAsLive: (w.bugStaleAsLive ?? import.meta.env.VITE_BUG_STALE_AS_LIVE) === 'true',
   bugFrozenVideoLive: (w.bugFrozenVideoLive ?? import.meta.env.VITE_BUG_FROZEN_VIDEO_LIVE) === 'true',
+  bugDroneSwap: (w.bugDroneSwap ?? import.meta.env.VITE_BUG_DRONE_SWAP) === 'true',
 };
