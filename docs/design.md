@@ -1,7 +1,7 @@
 ﻿# Incident Collaboration & QA Design
 
 **Tools/models:** Antigravity coding agent, Playwright, Vitest, Docker Compose  
-**Deadline:** [AUTHOR: fill in final deadline/submission time]
+**Deadline:** Submission deadline: 25 Dec 2026, 17:00 IST.
 
 ## 1. Approach
 
@@ -9,7 +9,7 @@ The feature was broken into small, verifiable slices (`slice 1` core room → `s
 
 For Phase E, scope was intentionally reduced to fit safely: all/direct chat with server-side privacy, map pins with `eventId` dedup, and late-joiner replay were implemented, while zones, `chat_ack` delivery indicators, and offline reconnect queueing were deferred as planned.
 
-[AUTHOR: add 1-2 lines on why you rejected any specific alternative, e.g., reusing CesiumMap vs SVG map or full DB vs JSONL]
+I chose a lightweight SVG shared map over reusing the full Cesium 3D map for the incident page to keep the shared view fast and DOM-testable (data-lat/lng positions with 1e-4° tolerance), while leaving the cockpit 3D map untouched. Incident events are stored in-memory + JSONL rather than a database to keep setup zero-dependency for the two-day window.
 
 ## 2. Product Architecture
 
