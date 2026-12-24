@@ -6,6 +6,71 @@ import { chromium, expect } from '@playwright/test';
 const BASE_URL = process.env.COCKPIT_URL ?? 'http://localhost:4010';
 const API_URL = process.env.API_URL ?? 'http://localhost:4000';
 const TIMEOUT = 10000;
+const STARTUP_TIMEOUT = 30000;
+
+class EnvError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'EnvError';
+  }
+}
+
+async function waitForStack(page) {
+  const deadline = Date.now() + STARTUP_TIMEOUT;
+  let lastReason = 'unknown';
+
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${API_URL}/api/health`);
+      if (res.ok) {
+        const body = await res.json();
+        if (body.status === 'ok' && body.simulator === 'connected') {
+          lastReason = 'backend ok';
+          break;
+        }
+        lastReason = `health=${JSON.stringify(body)}`;
+      } else {
+        lastReason = `health HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+
+  if (lastReason !== 'backend ok') {
+    throw new EnvError(`Timed out waiting for stack health at ${API_URL}/api/health (${lastReason})`);
+  }
+
+  let frontendReady = false;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${BASE_URL}/incident/new`);
+      if (res.ok) {
+        frontendReady = true;
+        break;
+      }
+      lastReason = `frontend HTTP ${res.status}`;
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+
+  if (!frontendReady) {
+    throw new EnvError(`Timed out waiting for frontend at ${BASE_URL}/incident/new (${lastReason})`);
+  }
+
+  const remaining = Math.max(1000, deadline - Date.now());
+  try {
+    await page.goto(`${BASE_URL}/incident/new`, { timeout: remaining });
+    await page.getByLabel('Incident name').waitFor({ state: 'visible', timeout: remaining });
+  } catch (err) {
+    throw new EnvError(
+      `Timed out warming up ${BASE_URL}/incident/new: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -83,6 +148,10 @@ async function main() {
   try {
     const incidentName = `QA Incident ${timestamp}`;
 
+    // 0. Wait for stack health and warm up frontend
+    record('stack-warmup', 'backend healthy with simulator connected and /incident/new ready', 'polling /api/health');
+    await waitForStack(pageA);
+
     // 1. Context A (owner) creates an incident and opens the invite link
     record('create-incident', 'invite link rendered', 'navigating to /incident/new');
     await pageA.goto(`${BASE_URL}/incident/new`);
@@ -140,6 +209,53 @@ async function main() {
       record,
     );
 
+    const urlObj = new URL(inviteUrl);
+    const incidentId = urlObj.pathname.split('/').pop();
+    const token = urlObj.searchParams.get('token');
+
+    // 3b. Joined non-owner (Context C) attempts to end incident using invite token + owner participantId
+    record('nonowner-end-rejected', 'HTTP 403 and incident remains active for owner', 'sending non-owner POST /end from Context C');
+    const nonOwnerEndRes = await pageC.evaluate(
+      async ({ apiUrl, incidentId, token }) => {
+        const getRes = await fetch(
+          `${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}?token=${encodeURIComponent(token)}`,
+        );
+        if (!getRes.ok) {
+          return { stage: 'get', status: getRes.status, ownerParticipantId: null };
+        }
+        const getBody = await getRes.json();
+        const ownerParticipantId = getBody?.incident?.ownerParticipantId ?? null;
+        if (!ownerParticipantId) {
+          return { stage: 'missing-owner-id', status: getRes.status, ownerParticipantId: null };
+        }
+        const endRes = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/end`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            participantId: ownerParticipantId,
+          }),
+        });
+        return { stage: 'end', status: endRes.status, ownerParticipantId };
+      },
+      { apiUrl: API_URL, incidentId, token },
+    );
+
+    if (nonOwnerEndRes.stage !== 'end' || nonOwnerEndRes.status !== 403) {
+      record('nonowner-end-rejected', 'HTTP 403', nonOwnerEndRes);
+      throw new Error(
+        `Expected non-owner end to be rejected with HTTP 403, got ${JSON.stringify(nonOwnerEndRes)}`,
+      );
+    }
+
+    await expect(pageA.locator('.incident-header .pill-open', { hasText: 'Active' })).toBeVisible({
+      timeout: TIMEOUT,
+    });
+    await expect(pageA.getByRole('button', { name: 'End Incident' })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageA.getByText('This incident has ended. Joins and actions are disabled.')).toBeHidden({
+      timeout: TIMEOUT,
+    });
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();
@@ -155,9 +271,6 @@ async function main() {
     await expect(pageC.getByRole('button', { name: 'Join Incident' })).toBeHidden({ timeout: TIMEOUT });
 
     record('post-end-join-rejected', 'join rejected (HTTP 4xx) after incident end', 'sending join request');
-    const urlObj = new URL(inviteUrl);
-    const incidentId = urlObj.pathname.split('/').pop();
-    const token = urlObj.searchParams.get('token');
     const joinRes = await pageC.evaluate(
       async ({ apiUrl, incidentId, token }) => {
         const res = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/join`, {
@@ -205,8 +318,10 @@ async function main() {
       contextC.tracing.stop({ path: join(reportDir, 'trace-c.zip') }),
     ]);
 
+    const isEnv = err instanceof EnvError;
+    const status = isEnv ? 'ENV' : 'FAIL';
     const report = {
-      status: 'FAIL',
+      status,
       timestamp,
       step: last.step,
       expected: last.expected,
@@ -214,9 +329,9 @@ async function main() {
       error: (err instanceof Error ? err.message : String(err)),
     };
     writeFileSync(join(reportDir, 'report.json'), JSON.stringify(report, null, 2), 'utf8');
-    console.error(`FAIL [${report.step}]: ${report.error}`);
+    console.error(`${status} [${report.step}]: ${report.error}`);
     console.error(`Report saved to: ${reportDir}`);
-    process.exitCode = 1;
+    process.exitCode = isEnv ? 2 : 1;
   } finally {
     await browser.close();
   }
