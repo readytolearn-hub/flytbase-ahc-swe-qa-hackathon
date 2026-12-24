@@ -1,5 +1,7 @@
+import { useFreshness } from '../hooks/useFreshness';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
+import { getLastTelemetryTimestamp } from '../utils/freshness';
 
 const WIND_DIRS = ['N/A', 'calm', 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -25,6 +27,8 @@ export function TelemetryPanel() {
   const pos = drone?.global_position;
   const wind = dock?.weather.wind;
   const status = drone?.flight_status?.flight_status ?? 'unknown';
+  const { getFreshness } = useFreshness();
+  const freshness = getFreshness(getLastTelemetryTimestamp(drone));
 
   const rows: Array<{ label: string; value: string; testid: string }> = [
     { label: 'Battery', value: fmt(drone?.battery?.percent, '%', 0), testid: TESTIDS.telemetryBattery },
@@ -46,8 +50,11 @@ export function TelemetryPanel() {
     <section className="panel">
       <h2 className="panel-title">
         <span>Drone Telemetry{device ? ` · ${device.name}` : ''}</span>
-        <span data-testid={TESTIDS.statusFlight} className={`pill pill-${status}`}>
-          {status}
+        <span className="device-pills">
+          <span className={`freshness-badge freshness-${freshness.toLowerCase()}`}>{freshness}</span>
+          <span data-testid={TESTIDS.statusFlight} className={`pill pill-${status}`}>
+            {status}
+          </span>
         </span>
       </h2>
       <dl className="telemetry">

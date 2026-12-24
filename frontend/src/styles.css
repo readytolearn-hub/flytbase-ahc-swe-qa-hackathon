@@ -180,6 +180,14 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .incident-svg { display: block; width: 100%; max-width: 100%; height: auto; background: var(--bg-default); border: 1px solid var(--outline-primary); border-radius: 6px; }
 .incident-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--text-2); }
 .incident-drone-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.incident-drone-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.freshness-badge { display: inline-flex; align-items: center; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; text-transform: none; letter-spacing: 0; color: #fff; }
+.freshness-live { background: #16a34a; }
+.freshness-delayed { background: #ca8a04; color: #111113; }
+.freshness-stale { background: #ea580c; }
+.freshness-disconnected { background: #4b5563; }
+.freshness-unavailable { background: #000000; border: 1px solid var(--outline-secondary); }
 
 @media (max-width: 420px) {
   .incident-main { padding: 12px; }

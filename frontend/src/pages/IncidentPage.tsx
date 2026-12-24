@@ -27,8 +27,14 @@ import {
 } from '../api/incidents';
 import { config } from '../config';
 import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
+import { useFreshness } from '../hooks/useFreshness';
 import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
+import {
+  FRESHNESS_COLORS,
+  getLastTelemetryTimestamp,
+  type FreshnessState,
+} from '../utils/freshness';
 
 function isFullIncident(inc: Incident | EndedIncidentSummary): inc is Incident {
   return 'participants' in inc && Array.isArray(inc.participants);
@@ -112,6 +118,7 @@ interface MapMarker {
   shortLabel?: string;
   kind: 'incident' | 'participant' | 'drone';
   location: LatLng;
+  freshness?: FreshnessState;
 }
 
 interface ProjectedMarker extends MapMarker {
@@ -393,6 +400,7 @@ export function IncidentPage() {
   const devices = useTelemetryStore((s) => s.devices);
   const setDevices = useTelemetryStore((s) => s.setDevices);
   const telemetryData = useTelemetryStore((s) => s.data);
+  const { now, socketConnected, getFreshness } = useFreshness();
 
   useEffect(() => {
     if (!incidentId || !incident) return;
@@ -417,7 +425,8 @@ export function IncidentPage() {
     return devices
       .filter((d) => d.type === 'drone')
       .flatMap((d, idx) => {
-        const pos = telemetryData[d.id]?.global_position?.position;
+        const dd = telemetryData[d.id];
+        const pos = dd?.global_position?.position;
         if (!pos || !Number.isFinite(pos.latitude) || !Number.isFinite(pos.longitude)) return [];
         return [
           {
@@ -426,10 +435,11 @@ export function IncidentPage() {
             shortLabel: `D${idx + 1}`,
             kind: 'drone' as const,
             location: { lat: pos.latitude, lng: pos.longitude },
+            freshness: getFreshness(getLastTelemetryTimestamp(dd)),
           },
         ];
       });
-  }, [devices, telemetryData]);
+  }, [devices, telemetryData, now, socketConnected]);
 
   const mapMarkers = useMemo(() => {
     if (!fullIncident) return [];
@@ -629,11 +639,24 @@ export function IncidentPage() {
                       >
                         <title>
                           {m.label} ({m.location.lat.toFixed(5)}, {m.location.lng.toFixed(5)})
+                          {m.freshness ? ` · ${m.freshness}` : ''}
                         </title>
                         {m.kind === 'incident' ? (
                           <polygon points="0,-7 7,0 0,7 -7,0" fill="#f8473a" />
                         ) : m.kind === 'drone' ? (
-                          <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
+                          <>
+                            <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
+                            {m.freshness && (
+                              <circle
+                                cx="-8"
+                                cy="-4"
+                                r="4"
+                                fill={FRESHNESS_COLORS[m.freshness]}
+                                stroke="#111113"
+                                strokeWidth="1"
+                              />
+                            )}
+                          </>
                         ) : (
                           <circle r="5" fill="#6d8ad3" />
                         )}
@@ -661,8 +684,15 @@ export function IncidentPage() {
                   {droneMarkers.length > 0 && (
                     <ul className="incident-drone-list">
                       {droneMarkers.map((d) => (
-                        <li key={d.id}>
-                          {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
+                        <li key={d.id} className="incident-drone-row">
+                          <span>
+                            {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
+                          </span>
+                          {d.freshness && (
+                            <span className={`freshness-badge freshness-${d.freshness.toLowerCase()}`}>
+                              {d.freshness}
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>
