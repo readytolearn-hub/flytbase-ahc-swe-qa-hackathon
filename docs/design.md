@@ -23,9 +23,19 @@ The frontend reads `sessionId` from `sessionStorage` so refreshing or re-joining
 - **SVG map instead of Cesium:** Reusing `CesiumMap.tsx` would have required modifying it, so I rendered a lightweight SVG map (`computeBounds` and `projectToSvg`) with a `lat, lng` legend list.
 - **Minimal UI:** No chat, pins, or mobile-polished layout beyond a basic `375px` responsive container.
 
-## 4. Freshness (planned, not built)
+## 4. Freshness (built & verified)
 
-Freshness UI is not built yet. The design plan is to track `lastUpdatedAt` per participant and drone telemetry point, show a stale indicator in the UI when updates pause, and surface reconnect state in the incident header without altering existing telemetry topics.
+Per-drone telemetry freshness is computed from the message payload timestamp (`global_position.timestamp` and `heartbeat.device_heartbeat_timestamp`) rather than render time, using `computeFreshness()` in `frontend/src/utils/freshness.ts` and a 500 ms tick hook (`useFreshness()` in `frontend/src/hooks/useFreshness.ts`) wired to `socketClient.onStatus`:
+
+- `lastMessageTimestamp === null` → **Unavailable** (black)
+- `!socketConnected` → **Disconnected** (gray)
+- `age < 2000 ms` → **Live** (green)
+- `2000 ms <= age < 5000 ms` → **Delayed** (yellow)
+- `age >= 5000 ms` → **Stale** (orange)
+
+Freshness badges are rendered on each SVG drone marker and `.incident-drone-list` row in `IncidentPage.tsx`, and in the `TelemetryPanel.tsx` header.
+
+Verified manually with fault injection (`Simulator offline` → Live → Delayed/Stale; `Refuse + Kick` → Disconnected → reconnect → Live; `Clear all faults` → Live) and `20/20` frontend Vitest unit tests passing (including `freshness.test.ts`).
 
 ## 5. Testing system
 
@@ -47,7 +57,7 @@ Evidence:
 
 | Built | Partial | Planned |
 |---|---|---|
-| Create, join by link, live sync across two windows, refresh no duplicate, leave (log confirmed), end blocks access (409), token-checked access, durable event log, browser harness (create, join, sync, refresh, leave, end) | Shared map (markers spread for legibility, not true geographic scale) | Freshness UI, chat and pins, late-joiner replay UI, mobile polish, map/video/freshness checks |
+| Create, join by link, live sync across two windows, refresh no duplicate, leave (own `sessionId`), location (own `sessionId`), owner-only end (`ownerToken`), post-end redaction for invitees, token-checked access, durable event log, shared SVG map (participants + 4 drones + incident marker), per-drone 5-state freshness badges, browser harness, `20/20` frontend unit tests | Shared map (markers spread for legibility, not true geographic scale) | Chat and pins, late-joiner replay UI, mobile polish, automated browser tests for freshness/map/video |
 
 ## 8. Next steps with two more weeks
 
