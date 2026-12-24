@@ -260,6 +260,7 @@ export type IncidentCreateEvent = IncidentEventBase & {
     name: string;
     location: LatLng;
     inviteTokenHash: string;
+    ownerTokenHash?: string;
     owner: {
       participantId: string;
       sessionId: string;
@@ -343,8 +344,15 @@ export interface CreateIncidentRequest {
 export interface CreateIncidentResponse {
   incident: Incident;
   inviteToken: string;
+  ownerToken: string;
   participantId: string;
   inviteLink: string;
+}
+
+export interface EndedIncidentSummary {
+  incidentId: string;
+  status: 'ended';
+  endedAt: number | null;
 }
 
 export interface JoinIncidentRequest {
@@ -372,7 +380,8 @@ export interface UpdateLocationRequest {
 }
 
 export interface EndIncidentRequest {
-  token: string;
+  token?: string;
+  ownerToken?: string;
   participantId?: string;
   sessionId?: string;
 }

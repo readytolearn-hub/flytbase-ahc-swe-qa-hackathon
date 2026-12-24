@@ -6,6 +6,7 @@ import {
   INCIDENT_SOCKET_EVENTS,
   type CreateIncidentResponse,
   type DeviceInfo,
+  type EndedIncidentSummary,
   type Incident,
   type LatLng,
   type PublicIncidentEvent,
@@ -16,9 +17,11 @@ import {
   endIncident,
   getIncident,
   getOrCreateSessionId,
+  getStoredOwnerToken,
   getStoredParticipantId,
   joinIncident,
   leaveIncident,
+  setStoredOwnerToken,
   setStoredParticipantId,
   updateIncidentLocation,
 } from '../api/incidents';
@@ -27,7 +30,15 @@ import { useDeviceSubscriptions } from '../hooks/useDeviceSubscriptions';
 import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
 
-function applyIncidentEvent(prev: Incident, event: PublicIncidentEvent): Incident {
+function isFullIncident(inc: Incident | EndedIncidentSummary): inc is Incident {
+  return 'participants' in inc && Array.isArray(inc.participants);
+}
+
+function applyIncidentEvent(
+  prev: Incident | EndedIncidentSummary,
+  event: PublicIncidentEvent,
+): Incident | EndedIncidentSummary {
+  if (!isFullIncident(prev)) return prev;
   if (event.incidentId !== prev.incidentId || event.seq <= prev.seq) return prev;
   switch (event.type) {
     case 'join': {
@@ -214,7 +225,7 @@ export function IncidentPage() {
   const [copied, setCopied] = useState(false);
 
   // Room mode state
-  const [incident, setIncident] = useState<Incident | null>(null);
+  const [incident, setIncident] = useState<Incident | EndedIncidentSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -226,10 +237,14 @@ export function IncidentPage() {
   const [participantId, setParticipantId] = useState<string | null>(() =>
     incidentId ? getStoredParticipantId(incidentId) : null,
   );
+  const [ownerToken, setOwnerToken] = useState<string | null>(() =>
+    incidentId ? getStoredOwnerToken(incidentId) : null,
+  );
 
   const loadIncident = useCallback(async () => {
     if (!incidentId) return;
-    if (!token) {
+    const storedOwnerToken = getStoredOwnerToken(incidentId);
+    if (!token && !storedOwnerToken) {
       setIncident(null);
       setLoadError('Missing invite token.');
       return;
@@ -237,7 +252,7 @@ export function IncidentPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await getIncident(incidentId, token);
+      const res = await getIncident(incidentId, token, storedOwnerToken);
       setIncident(res.incident);
     } catch (err) {
       setIncident(null);
@@ -250,6 +265,7 @@ export function IncidentPage() {
   useEffect(() => {
     if (!incidentId) return;
     setParticipantId(getStoredParticipantId(incidentId));
+    setOwnerToken(getStoredOwnerToken(incidentId));
     void loadIncident();
   }, [incidentId, loadIncident]);
 
@@ -281,6 +297,7 @@ export function IncidentPage() {
         sessionId,
       });
       setStoredParticipantId(res.incident.incidentId, res.participantId);
+      setStoredOwnerToken(res.incident.incidentId, res.ownerToken);
       setCreatedResult(res);
     } catch (err) {
       setActionError((err as Error).message);
@@ -329,7 +346,6 @@ export function IncidentPage() {
       const res = await leaveIncident({
         incidentId,
         token,
-        participantId: participantId ?? undefined,
         sessionId,
       });
       setStoredParticipantId(incidentId, null);
@@ -343,15 +359,14 @@ export function IncidentPage() {
   }
 
   async function handleEnd() {
-    if (!incidentId || acting) return;
+    if (!incidentId || !ownerToken || acting) return;
     setActionError(null);
     setActing(true);
     try {
       const res = await endIncident({
         incidentId,
+        ownerToken,
         token,
-        participantId: participantId ?? undefined,
-        sessionId,
       });
       setIncident(res.incident);
     } catch (err) {
@@ -361,8 +376,9 @@ export function IncidentPage() {
     }
   }
 
-  const currentParticipant = incident?.participants.find((p) => p.participantId === participantId) ?? null;
-  const isOwner = Boolean(incident && participantId && participantId === incident.ownerParticipantId);
+  const fullIncident = incident && isFullIncident(incident) ? incident : null;
+  const currentParticipant = fullIncident?.participants.find((p) => p.participantId === participantId) ?? null;
+  const isOwner = Boolean(ownerToken && fullIncident && participantId && participantId === fullIncident.ownerParticipantId);
   const isEnded = incident?.status === 'ended';
 
   // Read-only drone telemetry from existing store (never stored in incident state).
@@ -408,10 +424,10 @@ export function IncidentPage() {
   }, [devices, telemetryData]);
 
   const mapMarkers = useMemo(() => {
-    if (!incident) return [];
+    if (!fullIncident) return [];
     const list: MapMarker[] = [
-      { id: 'incident-point', label: incident.name, kind: 'incident', location: incident.location },
-      ...incident.participants.map((p) => ({
+      { id: 'incident-point', label: fullIncident.name, kind: 'incident', location: fullIncident.location },
+      ...fullIncident.participants.map((p) => ({
         id: p.participantId,
         label: p.displayName,
         kind: 'participant' as const,
@@ -420,7 +436,7 @@ export function IncidentPage() {
       ...droneMarkers,
     ];
     return projectMarkers(list);
-  }, [incident, droneMarkers]);
+  }, [fullIncident, droneMarkers]);
 
   async function handleMoveMarker() {
     if (!incidentId || !currentParticipant || acting) return;
@@ -434,7 +450,6 @@ export function IncidentPage() {
       const res = await updateIncidentLocation({
         incidentId,
         token,
-        participantId: currentParticipant.participantId,
         sessionId,
         location: nextLocation,
       });
@@ -520,7 +535,7 @@ export function IncidentPage() {
           <section className="panel incident-card">
             <div className="incident-header">
               <div>
-                <h1>{incident.name}</h1>
+                <h1>{fullIncident ? fullIncident.name : 'Incident Ended'}</h1>
                 <div className="muted">ID: {incident.incidentId}</div>
               </div>
               <span className={`pill ${isEnded ? 'pill-unknown' : 'pill-open'}`}>
@@ -559,90 +574,94 @@ export function IncidentPage() {
               </form>
             )}
 
-            <div className="incident-participants">
-              <h2>Participants ({incident.participants.length})</h2>
-              <ul className="device-list">
-                {incident.participants.map((p) => (
-                  <li key={p.participantId} className="device-row">
-                    <div className="device-main">
-                      <span className="device-name">
-                        {p.displayName}
-                        {p.participantId === participantId ? ' (You)' : ''}
-                      </span>
-                      <span className="device-sub">
-                        {p.location.lat.toFixed(5)}, {p.location.lng.toFixed(5)}
-                      </span>
-                    </div>
-                    {p.isOwner && <span className="pill pill-open">Owner</span>}
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {fullIncident && (
+              <>
+                <div className="incident-participants">
+                  <h2>Participants ({fullIncident.participants.length})</h2>
+                  <ul className="device-list">
+                    {fullIncident.participants.map((p) => (
+                      <li key={p.participantId} className="device-row">
+                        <div className="device-main">
+                          <span className="device-name">
+                            {p.displayName}
+                            {p.participantId === participantId ? ' (You)' : ''}
+                          </span>
+                          <span className="device-sub">
+                            {p.location.lat.toFixed(5)}, {p.location.lng.toFixed(5)}
+                          </span>
+                        </div>
+                        {p.isOwner && <span className="pill pill-open">Owner</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
 
-            <div className="incident-map-box">
-              <div className="panel-title">
-                <h2>Shared Map</h2>
-                {!isEnded && currentParticipant && (
-                  <button className="btn btn-small" type="button" onClick={handleMoveMarker} disabled={acting}>
-                    Move my marker
-                  </button>
-                )}
-              </div>
-              <svg
-                className="incident-svg"
-                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                preserveAspectRatio="xMidYMid meet"
-                role="img"
-                aria-label="Shared incident map"
-              >
-                {mapMarkers.map((m) => (
-                  <g
-                    key={m.id}
-                    transform={`translate(${m.x}, ${m.y})`}
-                    onClick={() => setActiveMarkerId((prev) => (prev === m.id ? null : m.id))}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <title>
-                      {m.label} ({m.location.lat.toFixed(5)}, {m.location.lng.toFixed(5)})
-                    </title>
-                    {m.kind === 'incident' ? (
-                      <polygon points="0,-7 7,0 0,7 -7,0" fill="#f8473a" />
-                    ) : m.kind === 'drone' ? (
-                      <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
-                    ) : (
-                      <circle r="5" fill="#6d8ad3" />
+                <div className="incident-map-box">
+                  <div className="panel-title">
+                    <h2>Shared Map</h2>
+                    {!isEnded && currentParticipant && (
+                      <button className="btn btn-small" type="button" onClick={handleMoveMarker} disabled={acting}>
+                        Move my marker
+                      </button>
                     )}
-                    {m.shortLabel && (
-                      <text x="9" y={m.labelDy} fontSize="9" fill="#ffffffd6">
-                        {m.shortLabel}
-                      </text>
-                    )}
-                  </g>
-                ))}
-              </svg>
-              {activeMarkerId && (() => {
-                const active = mapMarkers.find((m) => m.id === activeMarkerId);
-                return active ? (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    {active.label}: {active.location.lat.toFixed(5)}, {active.location.lng.toFixed(5)}
                   </div>
-                ) : null;
-              })()}
-              <div className="incident-legend">
-                <span>◆ Incident ({incident.location.lat.toFixed(5)}, {incident.location.lng.toFixed(5)})</span>
-                <span>● Participant</span>
-                <span>▲ Drone ({droneMarkers.length})</span>
-              </div>
-              {droneMarkers.length > 0 && (
-                <ul className="incident-drone-list">
-                  {droneMarkers.map((d) => (
-                    <li key={d.id}>
-                      {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                  <svg
+                    className="incident-svg"
+                    viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                    preserveAspectRatio="xMidYMid meet"
+                    role="img"
+                    aria-label="Shared incident map"
+                  >
+                    {mapMarkers.map((m) => (
+                      <g
+                        key={m.id}
+                        transform={`translate(${m.x}, ${m.y})`}
+                        onClick={() => setActiveMarkerId((prev) => (prev === m.id ? null : m.id))}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <title>
+                          {m.label} ({m.location.lat.toFixed(5)}, {m.location.lng.toFixed(5)})
+                        </title>
+                        {m.kind === 'incident' ? (
+                          <polygon points="0,-7 7,0 0,7 -7,0" fill="#f8473a" />
+                        ) : m.kind === 'drone' ? (
+                          <polygon points="0,-6 6,5 -6,5" fill="#fdb022" />
+                        ) : (
+                          <circle r="5" fill="#6d8ad3" />
+                        )}
+                        {m.shortLabel && (
+                          <text x="9" y={m.labelDy} fontSize="9" fill="#ffffffd6">
+                            {m.shortLabel}
+                          </text>
+                        )}
+                      </g>
+                    ))}
+                  </svg>
+                  {activeMarkerId && (() => {
+                    const active = mapMarkers.find((m) => m.id === activeMarkerId);
+                    return active ? (
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {active.label}: {active.location.lat.toFixed(5)}, {active.location.lng.toFixed(5)}
+                      </div>
+                    ) : null;
+                  })()}
+                  <div className="incident-legend">
+                    <span>◆ Incident ({fullIncident.location.lat.toFixed(5)}, {fullIncident.location.lng.toFixed(5)})</span>
+                    <span>● Participant</span>
+                    <span>▲ Drone ({droneMarkers.length})</span>
+                  </div>
+                  {droneMarkers.length > 0 && (
+                    <ul className="incident-drone-list">
+                      {droneMarkers.map((d) => (
+                        <li key={d.id}>
+                          {d.shortLabel} {d.label}: {d.location.lat.toFixed(5)}, {d.location.lng.toFixed(5)}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
 
             {!isEnded && (currentParticipant || isOwner) && (
               <div className="incident-actions">

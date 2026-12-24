@@ -16,7 +16,12 @@ function makeTempDir(): string {
   return dir;
 }
 
-async function startTestApp(opts: { dataDir: string; bugDuplicateJoin?: boolean }) {
+async function startTestApp(opts: {
+  dataDir: string;
+  bugDuplicateJoin?: boolean;
+  bugNonownerEnd?: boolean;
+  bugEndKeepsAccess?: boolean;
+}) {
   const app = createApp({
     simSharedSecret: 'sim-secret',
     simUrl: 'http://127.0.0.1:1',
@@ -28,6 +33,8 @@ async function startTestApp(opts: { dataDir: string; bugDuplicateJoin?: boolean 
     videoSampleFiles: ['/samples/sample-1.mp4'],
     incidentDataDir: opts.dataDir,
     bugDuplicateJoin: opts.bugDuplicateJoin ?? false,
+    bugNonownerEnd: opts.bugNonownerEnd ?? false,
+    bugEndKeepsAccess: opts.bugEndKeepsAccess ?? false,
   });
   cleanupApps.push(app);
   await new Promise<void>((r) => app.httpServer.listen(0, r));
@@ -64,7 +71,7 @@ describe('incidents core', () => {
       .post('/api/incidents')
       .send({ name: 'Sector 7 Search', displayName: 'Alice', sessionId: 'sess-owner' });
     expect(created.status).toBe(201);
-    const { incident, inviteToken, participantId, inviteLink } = created.body;
+    const { incident, inviteToken, ownerToken, participantId, inviteLink } = created.body;
     expect(incident.name).toBe('Sector 7 Search');
     expect(incident.participants).toHaveLength(1);
     expect(incident.participants[0]).toMatchObject({
@@ -75,6 +82,9 @@ describe('incidents core', () => {
     expect(inviteLink).toBe(`/incident/${incident.incidentId}?token=${encodeURIComponent(inviteToken)}`);
     // 24 bytes base64url = 32 chars (192 bits >= 128 bits)
     expect(Buffer.from(inviteToken, 'base64url').length).toBeGreaterThanOrEqual(16);
+    expect(Buffer.from(ownerToken, 'base64url').length).toBeGreaterThanOrEqual(16);
+    expect(ownerToken).not.toBe(inviteToken);
+    expect(JSON.stringify(created.body)).not.toContain('TokenHash');
 
     // Token required on GET /api/incidents/:id and join/leave/end
     expect((await request(app.app).get(`/api/incidents/${incident.incidentId}`)).status).toBe(403);
@@ -150,12 +160,23 @@ describe('incidents core', () => {
     expect(dup.body.incident.participants).toHaveLength(2);
     expect(dup.body.incident.seq).toBe(2);
 
-    // Location update: requires valid token & matching caller
+    // Location update: requires valid token & own sessionId
     expect(
       (
         await request(app.app)
           .post(`/api/incidents/${incident.incidentId}/location`)
           .send({ token: 'wrong', sessionId: 'sess-bob', location: { lat: 18.521, lng: 73.857 } })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/location`)
+          .send({
+            token: inviteToken,
+            participantId: joined.body.participant.participantId,
+            location: { lat: 18.521, lng: 73.857 },
+          })
       ).status,
     ).toBe(403);
     expect(
@@ -175,7 +196,6 @@ describe('incidents core', () => {
       .post(`/api/incidents/${incident.incidentId}/location`)
       .send({
         token: inviteToken,
-        participantId: joined.body.participant.participantId,
         sessionId: 'sess-bob',
         location: { lat: 18.5215, lng: 73.8575 },
       });
@@ -187,27 +207,79 @@ describe('incidents core', () => {
       ).location,
     ).toEqual({ lat: 18.5215, lng: 73.8575 });
 
-    // Leave Bob
+    // Leave Bob: requires own sessionId
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/leave`)
+          .send({ token: inviteToken, participantId: joined.body.participant.participantId })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/leave`)
+          .send({
+            token: inviteToken,
+            sessionId: 'sess-owner',
+            participantId: joined.body.participant.participantId,
+          })
+      ).status,
+    ).toBe(403);
+
     const left = await request(app.app)
       .post(`/api/incidents/${incident.incidentId}/leave`)
-      .send({ token: inviteToken, participantId: joined.body.participant.participantId });
+      .send({ token: inviteToken, sessionId: 'sess-bob' });
     expect(left.status).toBe(200);
     expect(left.body.incident.participants).toHaveLength(1);
     expect(left.body.incident.seq).toBe(4);
 
-    // Non-owner cannot end
-    const badEnd = await request(app.app)
-      .post(`/api/incidents/${incident.incidentId}/end`)
-      .send({ token: inviteToken, sessionId: 'sess-bob' });
-    expect(badEnd.status).toBe(403);
+    // Non-owner cannot end even with owner's participantId or sessionId; query/token alias rejected
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/end`)
+          .send({ token: inviteToken, sessionId: 'sess-bob' })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/end`)
+          .send({ token: inviteToken, participantId })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/end`)
+          .send({ token: inviteToken, sessionId: 'sess-owner' })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/end`)
+          .query({ ownerToken })
+          .send({ token: inviteToken })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/end`)
+          .send({ token: ownerToken })
+      ).status,
+    ).toBe(403);
 
-    // Owner ends incident -> broadcasts end and unsubscribes all sockets from incident:<id>
+    // Owner ends incident with ownerToken -> broadcasts end and unsubscribes all sockets from incident:<id>
     const ended = await request(app.app)
       .post(`/api/incidents/${incident.incidentId}/end`)
-      .send({ token: inviteToken, participantId });
+      .send({ ownerToken });
     expect(ended.status).toBe(200);
     expect(ended.body.incident.status).toBe('ended');
     expect(ended.body.incident.seq).toBe(5);
+    expect(JSON.stringify(ended.body)).not.toContain('TokenHash');
 
     await new Promise((r) => setTimeout(r, 50));
     expect(events.map((e) => [e.type, e.seq])).toEqual([
@@ -216,15 +288,45 @@ describe('incidents core', () => {
       ['leave', 4],
       ['end', 5],
     ]);
+    expect(JSON.stringify(events)).not.toContain('TokenHash');
     const roomSockets = await app.io.of('/').in(`incident:${incident.incidentId}`).fetchSockets();
     expect(roomSockets).toHaveLength(0);
+
+    // Post-end: invite token gets ended summary with NO participant list and NO event data
+    const postEndInviteGet = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .query({ token: inviteToken });
+    expect(postEndInviteGet.status).toBe(200);
+    expect(postEndInviteGet.body.incident).toEqual({
+      incidentId: incident.incidentId,
+      status: 'ended',
+      endedAt: ended.body.incident.endedAt,
+    });
+    expect(postEndInviteGet.body.incident.participants).toBeUndefined();
+    expect(postEndInviteGet.body.incident.seq).toBeUndefined();
+
+    // Post-end: invite token cannot subscribe via socket
+    const postEndSub = await new Promise<{ ok: boolean }>((r) =>
+      socket.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken }, r),
+    );
+    expect(postEndSub.ok).toBe(false);
+
+    // Post-end: owner can still read the full closed record (read-only) via x-owner-token
+    const postEndOwnerGet = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-owner-token', ownerToken);
+    expect(postEndOwnerGet.status).toBe(200);
+    expect(postEndOwnerGet.body.incident.status).toBe('ended');
+    expect(postEndOwnerGet.body.incident.participants).toHaveLength(1);
+    expect(postEndOwnerGet.body.incident.seq).toBe(5);
+    expect(JSON.stringify(postEndOwnerGet.body)).not.toContain('TokenHash');
 
     // Post-end joins and actions (including location) are rejected
     expect(
       (
         await request(app.app)
           .post(`/api/incidents/${incident.incidentId}/location`)
-          .send({ token: inviteToken, participantId, location: { lat: 18.522, lng: 73.858 } })
+          .send({ token: inviteToken, sessionId: 'sess-owner', location: { lat: 18.522, lng: 73.858 } })
       ).status,
     ).toBe(409);
     expect(
@@ -238,14 +340,14 @@ describe('incidents core', () => {
       (
         await request(app.app)
           .post(`/api/incidents/${incident.incidentId}/leave`)
-          .send({ token: inviteToken, participantId })
+          .send({ token: inviteToken, sessionId: 'sess-owner' })
       ).status,
     ).toBe(409);
     expect(
       (
         await request(app.app)
           .post(`/api/incidents/${incident.incidentId}/end`)
-          .send({ token: inviteToken, participantId })
+          .send({ ownerToken })
       ).status,
     ).toBe(409);
 
@@ -272,6 +374,71 @@ describe('incidents core', () => {
     expect(second.status).toBe(200);
     expect(second.body.participant.participantId).not.toBe(first.body.participant.participantId);
     expect(second.body.incident.participants).toHaveLength(3);
+  });
+
+  it('allows non-owner end with owner participantId when BUG_NONOWNER_END is enabled', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir, bugNonownerEnd: true });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Bug Nonowner End', displayName: 'Owner', sessionId: 'sess-1' });
+    const { incident, inviteToken, participantId } = created.body;
+
+    const ended = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/end`)
+      .send({ token: inviteToken, participantId });
+    expect(ended.status).toBe(200);
+    expect(ended.body.incident.status).toBe('ended');
+  });
+
+  it('keeps participant data for invite token after end when BUG_END_KEEPS_ACCESS is enabled', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir, bugEndKeepsAccess: true });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Bug End Keeps Access', displayName: 'Owner', sessionId: 'sess-1' });
+    const { incident, inviteToken, ownerToken } = created.body;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/end`)
+      .send({ ownerToken });
+
+    const fetched = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .query({ token: inviteToken });
+    expect(fetched.status).toBe(200);
+    expect(fetched.body.incident.status).toBe('ended');
+    expect(fetched.body.incident.participants).toHaveLength(1);
+  });
+
+  it('tolerates legacy create events without ownerTokenHash during log replay', async () => {
+    const dataDir = makeTempDir();
+    const legacyEvent = {
+      incidentId: 'inc_legacy01',
+      seq: 1,
+      type: 'create',
+      timestamp: Date.now(),
+      payload: {
+        name: 'Legacy Incident',
+        location: { lat: 18.5613, lng: 73.697 },
+        inviteTokenHash: '0'.repeat(64),
+        owner: {
+          participantId: 'part_legacy01',
+          sessionId: 'sess-legacy',
+          displayName: 'LegacyOwner',
+          location: { lat: 18.5613, lng: 73.697 },
+        },
+      },
+    };
+    appendFileSync(join(dataDir, 'incidents.jsonl'), `${JSON.stringify(legacyEvent)}\n`, 'utf8');
+
+    const { app } = await startTestApp({ dataDir });
+    const res = await request(app.app)
+      .post('/api/incidents/inc_legacy01/end')
+      .send({ ownerToken: 'anything' });
+    expect(res.status).toBe(403);
   });
 
   it('replays log across restart and skips a partial/corrupt last line with a warning', async () => {

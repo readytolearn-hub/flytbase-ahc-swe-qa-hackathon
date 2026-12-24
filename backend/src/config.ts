@@ -22,4 +22,5 @@ export const config = {
   incidentDataDir: env.INCIDENT_DATA_DIR ?? defaultDataDir,
   bugDuplicateJoin: (env.BUG_DUPLICATE_JOIN ?? 'false') === 'true',
   bugEndKeepsAccess: (env.BUG_END_KEEPS_ACCESS ?? 'false') === 'true',
+  bugNonownerEnd: (env.BUG_NONOWNER_END ?? 'false') === 'true',
 };

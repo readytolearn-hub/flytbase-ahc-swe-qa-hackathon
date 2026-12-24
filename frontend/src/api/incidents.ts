@@ -1,5 +1,6 @@
 import type {
   CreateIncidentResponse,
+  EndedIncidentSummary,
   Incident,
   JoinIncidentResponse,
   LatLng,
@@ -29,6 +30,16 @@ export function setStoredParticipantId(incidentId: string, participantId: string
   else sessionStorage.removeItem(key);
 }
 
+export function getStoredOwnerToken(incidentId: string): string | null {
+  return localStorage.getItem(`incident_owner_token_${incidentId}`);
+}
+
+export function setStoredOwnerToken(incidentId: string, ownerToken: string | null): void {
+  const key = `incident_owner_token_${incidentId}`;
+  if (ownerToken) localStorage.setItem(key, ownerToken);
+  else localStorage.removeItem(key);
+}
+
 export function createIncident(params: {
   name: string;
   displayName?: string;
@@ -40,9 +51,16 @@ export function createIncident(params: {
   });
 }
 
-export function getIncident(incidentId: string, token: string): Promise<{ incident: Incident }> {
-  return apiFetch<{ incident: Incident }>(
+export function getIncident(
+  incidentId: string,
+  token: string,
+  ownerToken?: string | null,
+): Promise<{ incident: Incident | EndedIncidentSummary }> {
+  const headers: Record<string, string> = {};
+  if (ownerToken) headers['x-owner-token'] = ownerToken;
+  return apiFetch<{ incident: Incident | EndedIncidentSummary }>(
     `/api/incidents/${encodeURIComponent(incidentId)}?token=${encodeURIComponent(token)}`,
+    { headers },
   );
 }
 
@@ -68,8 +86,7 @@ export function joinIncident(params: {
 export function leaveIncident(params: {
   incidentId: string;
   token: string;
-  participantId?: string;
-  sessionId?: string;
+  sessionId: string;
 }): Promise<{ incident: Incident }> {
   return apiFetch<{ incident: Incident }>(
     `/api/incidents/${encodeURIComponent(params.incidentId)}/leave`,
@@ -77,7 +94,6 @@ export function leaveIncident(params: {
       method: 'POST',
       body: {
         token: params.token,
-        participantId: params.participantId,
         sessionId: params.sessionId,
       },
     },
@@ -87,8 +103,7 @@ export function leaveIncident(params: {
 export function updateIncidentLocation(params: {
   incidentId: string;
   token: string;
-  participantId?: string;
-  sessionId?: string;
+  sessionId: string;
   location: LatLng;
 }): Promise<{ incident: Incident }> {
   return apiFetch<{ incident: Incident }>(
@@ -97,7 +112,6 @@ export function updateIncidentLocation(params: {
       method: 'POST',
       body: {
         token: params.token,
-        participantId: params.participantId,
         sessionId: params.sessionId,
         location: params.location,
       },
@@ -107,18 +121,16 @@ export function updateIncidentLocation(params: {
 
 export function endIncident(params: {
   incidentId: string;
-  token: string;
-  participantId?: string;
-  sessionId?: string;
+  ownerToken: string;
+  token?: string;
 }): Promise<{ incident: Incident }> {
   return apiFetch<{ incident: Incident }>(
     `/api/incidents/${encodeURIComponent(params.incidentId)}/end`,
     {
       method: 'POST',
       body: {
+        ownerToken: params.ownerToken,
         token: params.token,
-        participantId: params.participantId,
-        sessionId: params.sessionId,
       },
     },
   );

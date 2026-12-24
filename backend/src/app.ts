@@ -25,6 +25,7 @@ export interface AppOptions {
   incidentDataDir?: string;
   bugDuplicateJoin?: boolean;
   bugEndKeepsAccess?: boolean;
+  bugNonownerEnd?: boolean;
 }
 
 const backendRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,6 +41,7 @@ export function createApp(opts: AppOptions) {
     dataDir: opts.incidentDataDir ?? defaultIncidentDataDir,
     bugDuplicateJoin: opts.bugDuplicateJoin,
     bugEndKeepsAccess: opts.bugEndKeepsAccess,
+    bugNonownerEnd: opts.bugNonownerEnd,
   });
   const startedAt = Date.now();
   let simConnected = false;

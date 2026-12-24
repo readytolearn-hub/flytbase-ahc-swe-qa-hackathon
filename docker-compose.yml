@@ -30,6 +30,7 @@ services:
       VIDEO_SAMPLE_FILES: ${VIDEO_SAMPLE_FILES:-/samples/sample-1.mp4,/samples/sample-2.mp4,/samples/sample-3.mp4,/samples/sample-4.mp4}
       BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
       BUG_END_KEEPS_ACCESS: ${BUG_END_KEEPS_ACCESS:-false}
+      BUG_NONOWNER_END: ${BUG_NONOWNER_END:-false}
     volumes:
       - ./backend/data:/app/backend/data
     healthcheck:

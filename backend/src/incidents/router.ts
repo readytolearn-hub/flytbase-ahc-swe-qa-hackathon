@@ -14,6 +14,14 @@ function extractToken(req: Request): unknown {
   return bodyToken ?? req.get('x-incident-token') ?? req.query.token;
 }
 
+function extractOwnerToken(req: Request): unknown {
+  const bodyOwnerToken =
+    req.body && typeof req.body === 'object'
+      ? (req.body as { ownerToken?: unknown }).ownerToken
+      : undefined;
+  return bodyOwnerToken ?? req.get('x-owner-token');
+}
+
 function handleError(res: Response, err: unknown): void {
   if (err instanceof IncidentError) {
     res.status(err.statusCode).json({ error: err.message });
@@ -37,6 +45,7 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
       res.status(201).json({
         incident: result.incident,
         inviteToken: result.inviteToken,
+        ownerToken: result.ownerToken,
         participantId: result.participantId,
         inviteLink,
       });
@@ -48,7 +57,8 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
   router.get('/:incidentId', (req, res) => {
     try {
       const token = extractToken(req);
-      const incident = deps.store.get(req.params.incidentId, token);
+      const ownerToken = extractOwnerToken(req);
+      const incident = deps.store.get(req.params.incidentId, token, ownerToken);
       res.json({ incident });
     } catch (err) {
       handleError(res, err);
@@ -122,6 +132,7 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
   router.post('/:incidentId/end', (req, res) => {
     try {
       const token = extractToken(req);
+      const ownerToken = extractOwnerToken(req);
       const { participantId, sessionId } = (req.body ?? {}) as {
         participantId?: unknown;
         sessionId?: unknown;
@@ -129,6 +140,7 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
       const result = deps.store.end({
         incidentId: req.params.incidentId,
         token,
+        ownerToken,
         participantId,
         sessionId,
       });

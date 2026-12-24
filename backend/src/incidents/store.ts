@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
+  EndedIncidentSummary,
   Incident,
   IncidentEvent,
   IncidentParticipant,
@@ -48,6 +49,7 @@ interface StoredIncident {
   status: 'active' | 'ended';
   location: LatLng;
   inviteTokenHash: string;
+  ownerTokenHash: string | null;
   ownerParticipantId: string;
   ownerSessionId: string;
   participants: StoredParticipant[];
@@ -69,6 +71,7 @@ export interface IncidentStoreOptions {
   dataDir: string;
   bugDuplicateJoin?: boolean;
   bugEndKeepsAccess?: boolean;
+  bugNonownerEnd?: boolean;
 }
 
 function hashToken(token: string): string {
@@ -123,6 +126,7 @@ export class IncidentStore {
   private readonly logPath: string;
   private readonly bugDuplicateJoin: boolean;
   private readonly bugEndKeepsAccess: boolean;
+  private readonly bugNonownerEnd: boolean;
   private readonly incidents = new Map<string, StoredIncident>();
 
   constructor(opts: IncidentStoreOptions) {
@@ -130,6 +134,7 @@ export class IncidentStore {
     this.logPath = join(opts.dataDir, 'incidents.jsonl');
     this.bugDuplicateJoin = Boolean(opts.bugDuplicateJoin);
     this.bugEndKeepsAccess = Boolean(opts.bugEndKeepsAccess);
+    this.bugNonownerEnd = Boolean(opts.bugNonownerEnd);
     this.replayLog();
   }
 
@@ -177,6 +182,7 @@ export class IncidentStore {
           status: 'active',
           location: incidentLocation,
           inviteTokenHash: event.payload.inviteTokenHash,
+          ownerTokenHash: event.payload.ownerTokenHash ?? null,
           ownerParticipantId: owner.participantId,
           ownerSessionId: owner.sessionId,
           participants: [owner],
@@ -244,13 +250,27 @@ export class IncidentStore {
     };
   }
 
+  private isInviteToken(inc: StoredIncident, token: unknown): boolean {
+    return (
+      typeof token === 'string' &&
+      token.length > 0 &&
+      safeEqualHex(hashToken(token), inc.inviteTokenHash)
+    );
+  }
+
+  private isOwnerToken(inc: StoredIncident, ownerToken: unknown): boolean {
+    return (
+      typeof ownerToken === 'string' &&
+      ownerToken.length > 0 &&
+      inc.ownerTokenHash !== null &&
+      safeEqualHex(hashToken(ownerToken), inc.ownerTokenHash)
+    );
+  }
+
   private requireAuthorized(incidentId: string, token: unknown): StoredIncident {
     const inc = this.incidents.get(incidentId);
     if (!inc) throw new IncidentError(404, 'incident not found');
-    if (typeof token !== 'string' || token.length === 0) {
-      throw new IncidentError(403, 'invalid or missing invite token');
-    }
-    if (!safeEqualHex(hashToken(token), inc.inviteTokenHash)) {
+    if (!this.isInviteToken(inc, token)) {
       throw new IncidentError(403, 'invalid or missing invite token');
     }
     return inc;
@@ -258,12 +278,30 @@ export class IncidentStore {
 
   verifyAccess(incidentId: string, token: unknown): boolean {
     const inc = this.incidents.get(incidentId);
-    if (!inc || typeof token !== 'string' || token.length === 0) return false;
-    return safeEqualHex(hashToken(token), inc.inviteTokenHash);
+    if (!inc) return false;
+    if (inc.status === 'ended' && !this.bugEndKeepsAccess) return false;
+    return this.isInviteToken(inc, token);
   }
 
-  get(incidentId: string, token: unknown): Incident {
-    const inc = this.requireAuthorized(incidentId, token);
+  get(
+    incidentId: string,
+    token: unknown,
+    ownerToken?: unknown,
+  ): Incident | EndedIncidentSummary {
+    const inc = this.incidents.get(incidentId);
+    if (!inc) throw new IncidentError(404, 'incident not found');
+    const hasOwnerToken = this.isOwnerToken(inc, ownerToken);
+    const hasInviteToken = this.isInviteToken(inc, token);
+    if (!hasOwnerToken && !hasInviteToken) {
+      throw new IncidentError(403, 'invalid or missing invite token');
+    }
+    if (inc.status === 'ended' && !hasOwnerToken && !this.bugEndKeepsAccess) {
+      return {
+        incidentId: inc.incidentId,
+        status: 'ended',
+        endedAt: inc.endedAt,
+      };
+    }
     return this.toPublicIncident(inc);
   }
 
@@ -274,6 +312,7 @@ export class IncidentStore {
   }): {
     incident: Incident;
     inviteToken: string;
+    ownerToken: string;
     participantId: string;
     event: PublicIncidentEvent;
   } {
@@ -288,6 +327,7 @@ export class IncidentStore {
 
     const incidentId = `inc_${randomBytes(6).toString('hex')}`;
     const inviteToken = randomBytes(24).toString('base64url'); // 192 bits
+    const ownerToken = randomBytes(24).toString('base64url'); // 192 bits
     const participantId = `part_${randomBytes(6).toString('hex')}`;
     const incidentLocation = DEFAULT_INCIDENT_LOCATION;
     const ownerLocation = mockLocationNear(incidentLocation);
@@ -301,6 +341,7 @@ export class IncidentStore {
         name,
         location: incidentLocation,
         inviteTokenHash: hashToken(inviteToken),
+        ownerTokenHash: hashToken(ownerToken),
         owner: {
           participantId,
           sessionId,
@@ -315,6 +356,7 @@ export class IncidentStore {
     return {
       incident: this.toPublicIncident(inc),
       inviteToken,
+      ownerToken,
       participantId,
       event: toPublicIncidentEvent(event),
     };
@@ -390,16 +432,18 @@ export class IncidentStore {
     if (inc.status === 'ended' && !this.bugEndKeepsAccess) {
       throw new IncidentError(409, 'incident has ended');
     }
-    const participantId =
-      typeof params.participantId === 'string' ? params.participantId.trim() : '';
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
-    const target = inc.participants.find(
-      (p) =>
-        (participantId && p.participantId === participantId) ||
-        (sessionId && p.sessionId === sessionId),
-    );
+    if (!sessionId) {
+      throw new IncidentError(400, 'sessionId is required');
+    }
+    const target = inc.participants.find((p) => p.sessionId === sessionId);
     if (!target) {
       throw new IncidentError(404, 'participant not found');
+    }
+    const participantId =
+      typeof params.participantId === 'string' ? params.participantId.trim() : '';
+    if (participantId && participantId !== target.participantId) {
+      throw new IncidentError(403, 'cannot act as another participant');
     }
 
     const event: IncidentEvent = {
@@ -437,18 +481,12 @@ export class IncidentStore {
     const participantId =
       typeof params.participantId === 'string' ? params.participantId.trim() : '';
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
-    if (!participantId && !sessionId) {
-      throw new IncidentError(403, 'participantId or sessionId is required');
+    if (!sessionId) {
+      throw new IncidentError(403, 'sessionId is required');
     }
 
-    const target = inc.participants.find((p) => {
-      if (participantId && sessionId) {
-        return p.participantId === participantId && p.sessionId === sessionId;
-      }
-      if (participantId) return p.participantId === participantId;
-      return p.sessionId === sessionId;
-    });
-    if (!target) {
+    const target = inc.participants.find((p) => p.sessionId === sessionId);
+    if (!target || (participantId && target.participantId !== participantId)) {
       throw new IncidentError(403, 'participant does not match caller');
     }
 
@@ -472,24 +510,36 @@ export class IncidentStore {
 
   end(params: {
     incidentId: string;
-    token: unknown;
+    token?: unknown;
+    ownerToken?: unknown;
     participantId?: unknown;
     sessionId?: unknown;
   }): {
     incident: Incident;
     event: PublicIncidentEvent;
   } {
-    const inc = this.requireAuthorized(params.incidentId, params.token);
+    const inc = this.incidents.get(params.incidentId);
+    if (!inc) throw new IncidentError(404, 'incident not found');
+
+    const hasOwnerToken = this.isOwnerToken(inc, params.ownerToken);
+    const hasInviteToken = this.isInviteToken(inc, params.token);
+    if (!hasOwnerToken && !hasInviteToken) {
+      throw new IncidentError(403, 'invalid or missing invite token');
+    }
     if (inc.status === 'ended') {
       throw new IncidentError(409, 'incident has already ended');
     }
+
     const participantId =
       typeof params.participantId === 'string' ? params.participantId.trim() : '';
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
 
-    const isOwner =
-      (participantId && participantId === inc.ownerParticipantId) ||
-      (sessionId && sessionId === inc.ownerSessionId);
+    const isOwner = this.bugNonownerEnd
+      ? hasOwnerToken ||
+        (hasInviteToken &&
+          ((participantId.length > 0 && participantId === inc.ownerParticipantId) ||
+            (sessionId.length > 0 && sessionId === inc.ownerSessionId)))
+      : hasOwnerToken;
     if (!isOwner) {
       throw new IncidentError(403, 'only the owner can end the incident');
     }
