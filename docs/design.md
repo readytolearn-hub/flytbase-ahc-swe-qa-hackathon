@@ -1,69 +1,74 @@
 ﻿# Incident Collaboration & QA Design
 
-**Tools/models:** [fill in: coding agent name and model]  
-**Deadline:** [fill in]
+**Tools/models:** Antigravity coding agent, Playwright, Vitest, Docker Compose  
+**Deadline:** [AUTHOR: fill in final deadline/submission time]
 
-## 1. Approach and how I directed the agents
+## 1. Approach
 
-I broke the work into two small slices instead of building everything at once. Before any code was written, I asked the agent to list the exact files, routes, and event schema and wait for approval. I also stopped between backend and frontend so I could verify backend tests first. When something brokeâ€”such as clustered drone markers or a double-click raceâ€”I required a diagnosis with real data before allowing any fix.
+The feature was broken into small, verifiable slices (`slice 1` core room → `slice 2` map & freshness → `Phase A` non-owner end & health wait → `Phase B` freshness browser test → `Phase C` drone detail panel & video freeze → `Phase D` coordinate check → `Phase E` chat privacy, pins & late joiner). Before code changes, the agent proposed the exact files, routes, and diff plan and waited for approval; each slice was verified with `npm run typecheck`, `npm test`, and live Playwright runs against Docker Compose before committing.
 
-The codebase was built across these commits: `08bde21` (slice 1), `6621a59` (notes and script), and `22d69ea` / `e9ebc6e` / `7bdbc5c` (slice 2 and browser harness).
+For Phase E, scope was intentionally reduced to fit safely: all/direct chat with server-side privacy, map pins with `eventId` dedup, and late-joiner replay were implemented, while zones, `chat_ack` delivery indicators, and offline reconnect queueing were deferred as planned.
 
-## 2. Architecture
+[AUTHOR: add 1-2 lines on why you rejected any specific alternative, e.g., reusing CesiumMap vs SVG map or full DB vs JSONL]
 
-The backend is the source of truth for incidents. Every action (`create`, `join`, `leave`, `location`, `end`) is validated, assigned a monotonic sequence number (`seq`), appended synchronously to `backend/data/incidents.jsonl`, and then broadcast to the socket.io room `incident:<id>`. On startup, the backend replays the log to rebuild in-memory state and skips a partial or corrupt last line with a warning instead of crashing.
+## 2. Product Architecture
 
-Access uses a 192-bit random invite token returned at creation. The server stores only its SHA-256 hash and checks incoming tokens with `timingSafeEqual` on both HTTP routes and `incident:subscribe` socket joins. When the owner ends an incident, the server broadcasts `end`, removes all sockets from `incident:<id>`, and rejects further joins or actions with HTTP `409`.
+```text
+simulator ──(socket.io /sim)──▶ backend (Express + socket.io) ──(socket.io + HTTP)──▶ frontend (React + Vite)
+                                   │                                                      ├─ / (CockpitPage)
+                                   ├─ /api/incidents/* + incidents.jsonl (replay)         ├─ /incident/new
+                                   └─ /api/control/* (unchanged)                          └─ /incident/:incidentId?token=...
+```
 
-The frontend reads `sessionId` from `sessionStorage` so refreshing or re-joining in the same session reuses the existing participant. Drone positions are read only from the existing telemetry store (`devices` and `global_position`) without modifying telemetry topics, the simulator, `/api/control/*`, `CesiumMap.tsx`, or `CockpitPage.tsx`.
+- **Incident store (`backend/src/incidents/store.ts`):** In-memory state backed by append-only `backend/data/incidents.jsonl`. Each event (`create`, `join`, `leave`, `location`, `end`, `chat_message`, `pin`) gets a monotonic `seq` and replays on restart (skipping a corrupt last line with a warning).
+- **Access & privacy:** 192-bit invite and owner tokens stored as SHA-256 hashes and verified with `timingSafeEqual`. Ending an incident closes rooms and returns redacted `EndedIncidentSummary` to invitees. Direct chat messages are emitted only to per-participant rooms `incident:<id>:p:<senderId>` and `incident:<id>:p:<recipientId>` — never to `incident:<id>` — and `GET /api/incidents/:id` without `sessionId` returns only `All` messages and pins.
+- **Incident UI (`frontend/src/pages/IncidentPage.tsx`):** Reuses existing telemetry store (`devices`, `data[deviceId]`) and `VideoTile` (no changes to telemetry topics, simulator, or `/api/control/*`). Selecting a drone highlights it and shows a strictly isolated detail panel reading only `data[selectedDeviceId]`.
+- **Freshness (`frontend/src/utils/freshness.ts`, `hooks/useFreshness.ts`):** 5 states computed per drone from payload timestamps (`global_position.timestamp`, `heartbeat.device_heartbeat_timestamp`) with a 500 ms tick wired to `socketClient.onStatus`: `Unavailable` (null timestamp), `Disconnected` (socket down), `Live` (`< 2000 ms`), `Delayed` (`2000–4999 ms`), `Stale` (`>= 5000 ms`).
+- **Video stall detection (`frontend/src/components/whep.ts`):** Polls `RTCPeerConnection.getStats()` every `500 ms` for `inbound-rtp` video `framesDecoded` and triggers `reconnecting` when frames stall for `> 2500 ms`, recovering automatically when the MediaMTX path returns.
 
-## 3. Simplifications
+## 3. Testing System
 
-- **No database or accounts:** State lives in an append-only JSONL file (`backend/data/incidents.jsonl`) mounted via Docker volume. Anyone with a valid invite link joins with a display name only.
-- **SVG map instead of Cesium:** Reusing `CesiumMap.tsx` would have required modifying it, so I rendered a lightweight SVG map (`computeBounds` and `projectToSvg`) with a `lat, lng` legend list.
-- **Minimal UI:** No chat, pins, or mobile-polished layout beyond a basic `375px` responsive container.
+- **Harness:** `testing/run-test.mjs` (run via `testing/run.ps1`) uses Playwright with 3–4 isolated browser contexts (`A` owner, `B` joiner, `C` joiner, `D` late joiner) plus Vitest unit/integration tests (`backend`, `simulator`, `frontend`, `protocol`).
+- **Three layers:** (1) deterministic UI-vs-API checks, (2) requirements-derived invariants (unique participants, marker counts, privacy), and (3) fault injection via `/api/control/fault`.
+- **Classification:** Startup/health/warm-up and video pre-play/recovery timeouts report `ENV` (exit code `2`); assertion mismatches report `FAIL` (exit code `1`). On failure, `report.json`, screenshots, and Playwright traces are saved under `testing/reports/<timestamp>/`.
+- **Hard areas tested:**
+  - **Map coordinates:** DOM `data-lat`/`data-lng` compared against `GET /api/control/state` within `0.0001°` (plus spread check so identical/zero positions cannot pass).
+  - **Video freeze:** `video.getVideoPlaybackQuality().totalVideoFrames` confirms frames stop under `video-freeze` (`15 s`) and `[data-testid="video-state"]` leaves `live` within `6 s`, then recovers within `30 s` after the freeze window.
+  - **Freshness:** `socket-drop` (`value: 100`) keeps the socket connected and verifies `Live` → `Delayed`/`Stale` → `Live` after `DELETE /api/control/fault`.
+  - **Multi-user & privacy:** 3 contexts verify double-click join dedup, non-owner `POST /end` → `403`, direct `B→A` chat absent in `C`, `All` message visible in `A/B/C`, pin `eventId` dedup, and late joiner (`D`) replay.
 
-## 4. Freshness (built & verified)
+## 4. Injected Bugs
 
-Per-drone telemetry freshness is computed from the message payload timestamp (`global_position.timestamp` and `heartbeat.device_heartbeat_timestamp`) rather than render time, using `computeFreshness()` in `frontend/src/utils/freshness.ts` and a 500 ms tick hook (`useFreshness()` in `frontend/src/hooks/useFreshness.ts`) wired to `socketClient.onStatus`:
+All flags default `false`, are wired through `docker-compose.yml` and `.env.example`, and are never read by tests. Full report paths live in [testing/reports/regression.md](../testing/reports/regression.md).
 
-- `lastMessageTimestamp === null` → **Unavailable** (black)
-- `!socketConnected` → **Disconnected** (gray)
-- `age < 2000 ms` → **Live** (green)
-- `2000 ms <= age < 5000 ms` → **Delayed** (yellow)
-- `age >= 5000 ms` → **Stale** (orange)
+| Bug flag | Layer | User impact | Expected vs buggy | Failing step |
+|---|---|---|---|---|
+| `BUG_NONOWNER_END` | Backend | Unauthorized incident termination | `403` vs `200` (ends incident) | `nonowner-end-rejected` |
+| `BUG_STALE_AS_LIVE` | Frontend | Stale telemetry shown as live | `Delayed`/`Stale` vs `Live` | `freshness-leaves-live` |
+| `BUG_FROZEN_VIDEO_LIVE` | Frontend | Frozen stream shown as live | Leaves `live` ≤ 6s vs stays `live` | `video-freeze-detected` |
+| `BUG_DRONE_SWAP` | Frontend | Wrong drone shown at position | Matches `/api/control/state` vs `drone-1`↔`drone-2` swap | `drone-marker-positions` |
+| `BUG_PIN_DUPLICATE` | Backend | Duplicate map pins on retry | `1` pin per `eventId` vs `2` pins | `pin-dedup` |
 
-Freshness badges are rendered on each SVG drone marker and `.incident-drone-list` row in `IncidentPage.tsx`, and in the `TelemetryPanel.tsx` header.
+*(Earlier slice-1 flag `BUG_DUPLICATE_JOIN` and `BUG_END_KEEPS_ACCESS` also remain in the repo and covered by `backend/tests/incidents.test.ts`.)*
 
-Verified manually with fault injection (`Simulator offline` → Live → Delayed/Stale; `Refuse + Kick` → Disconnected → reconnect → Live; `Clear all faults` → Live) and `20/20` frontend Vitest unit tests passing (including `freshness.test.ts`).
+## 5. Cost, Flakiness & Tools
 
-## 5. Testing system
+- **Deterministic first:** No LLM judge is used; all assertions are deterministic API/DOM/stat checks.
+- **Flakiness mitigations:** Real decoded-frame counter (`framesDecoded` / `totalVideoFrames`) instead of `video.currentTime` (which keeps advancing on WebRTC `MediaStream` in headless Chromium); `500 ms` stall poll with `2500 ms` threshold (won't false-trigger on 3 fps stutter); `waitUntil: 'domcontentloaded'` for cold SPA loads; separate `ENV` (exit `2`) vs `FAIL` (exit `1`) reporting; 600 ms join delay in the harness so `dblclick()` hits the in-flight handler on localhost.
+- **Tools:** Antigravity coding agent, Playwright, Vitest, Docker Compose, MediaMTX.
 
-Verification has two layers:
-- **Unit and integration tests (Vitest):** 12 backend tests pass, covering token entropy, HTTP/socket auth, `sessionId` dedupe, `leave`, owner-only `end` + `409` post-end rejection, and log replay with partial last-line recovery. Typecheck passes for `protocol`, `backend`, and `frontend`.
-- **Browser harness (Playwright):** `testing/run-test.mjs` (run via `testing/run.ps1`) drives three separate browser contexts (owner A, joiner B, joiner C) through create, join, live sync, refresh, and end. It checks that every participant appears once, all three lists match, SVG marker counts match participants and drones, and post-end joins are rejected. On failure it saves per-context screenshots, Playwright traces, and `report.json` under `testing/reports/<timestamp>/`.
+## 6. Limitations & Next Two Weeks
 
-To be honest about a test harness limitation: on localhost, the first `join` response returns in a few milliseconds and unmounts the Join form before a real `dblclick()` completes its second click. The Join route is delayed by 600 ms in the browser harness so a real double-click reaches the handler. This is an environment condition, not an assertion change.
+**Limitations:**
+- `Disconnected` freshness verified manually (`Refuse + Kick`), not automated due to reconnect-timing flakiness.
+- `Unavailable` freshness covered by unit test only (`freshness.test.ts`).
+- Freshness applies to drone telemetry only (not participant location or incident metadata).
+- Tests and bugs were authored by the same person (mitigated by deriving invariants from requirements and never reading `BUG_` flags in tests).
+- No auth/accounts (display-name join with invite token). Phase E `late-joiner-replay` previously timed out on `page.goto` `"load"` (fixed locally via `domcontentloaded`, uncommitted).
+- Deferred / not built: map zones, `chat_ack` delivery indicators, offline reconnect queue, and Phases F/G/H (history screen, participant status/photo, mobile/offline polish).
 
-## 6. Injected bug
-
-`BUG_DUPLICATE_JOIN=true` skips the server's `sessionId` duplicate check and the UI's double-submit guard. The browser double-click cannot trigger it without the delay, so the harness delay is needed.
-
-Evidence:
-- **Browser harness:** ON = FAIL (Bob appears twice), OFF = PASS.
-- **`scripts/bug-duplicate-join.ps1`:** ON = 2 join lines, OFF = 1 join line.
-
-## 7. Status
-
-| Built | Partial | Planned |
-|---|---|---|
-| Create, join by link, live sync across two windows, refresh no duplicate, leave (own `sessionId`), location (own `sessionId`), owner-only end (`ownerToken`), post-end redaction for invitees, token-checked access, durable event log, shared SVG map (participants + 4 drones + incident marker), per-drone 5-state freshness badges, browser harness, `20/20` frontend unit tests | Shared map (markers spread for legibility, not true geographic scale) | Chat and pins, late-joiner replay UI, mobile polish, automated browser tests for freshness/map/video |
-
-## 8. Next steps with two more weeks
-
-- Add browser tests for freshness under socket drops and frozen video.
-- Add a map check against real simulator coordinates.
-- Add more injected bugs a user could hit (duplicate markers after reconnect, access after end).
-- Build chat, pins, late-joiner replay, and phone layout.
-- Ask someone else to plant unannounced bugs.
-
+**Next two weeks:**
+- Verify & commit Phase E (`late-joiner-replay` with `domcontentloaded`), then add zones, `chat_ack`, and offline reconnect queueing.
+- Add an LLM judge for semantic video checks (e.g., visual freeze/corruption detection).
+- Add mobile viewport tests (`375px`) and participant-location freshness badges.
+- Have someone else plant unannounced bugs against the harness.
