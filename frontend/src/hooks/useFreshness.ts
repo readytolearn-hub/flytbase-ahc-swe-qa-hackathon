@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { config } from '../config';
 import { socketClient, type SocketStatus } from '../socket/socket-client';
 import { computeFreshness, type FreshnessState } from '../utils/freshness';
 
@@ -27,6 +28,11 @@ export function useFreshness(): {
     now,
     socketConnected,
     getFreshness: (lastMessageTimestamp) =>
-      computeFreshness({ lastMessageTimestamp, socketConnected, now }),
+      computeFreshness({
+        lastMessageTimestamp,
+        socketConnected,
+        now,
+        bugStaleAsLive: config.bugStaleAsLive,
+      }),
   };
 }

@@ -88,4 +88,5 @@ services:
       MAP_TERRAIN: ${MAP_TERRAIN:-world}
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
       VITE_BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
+      VITE_BUG_STALE_AS_LIVE: ${BUG_STALE_AS_LIVE:-false}
     restart: unless-stopped

@@ -256,6 +256,67 @@ async function main() {
       timeout: TIMEOUT,
     });
 
+    // 3c. Freshness badge leaves Live under 100% telemetry drop (socket stays connected) and returns after clear
+    const firstDroneBadge = pageA.locator('.incident-drone-list li .freshness-badge').first();
+    record('freshness-initial-live', 'first drone badge visible and Live', 'waiting for drone list');
+    await expect(firstDroneBadge).toBeVisible({ timeout: TIMEOUT });
+    await expect
+      .poll(async () => (await firstDroneBadge.innerText()).trim(), {
+        timeout: TIMEOUT,
+        message: 'Expected first drone freshness badge to start as Live',
+      })
+      .toBe('Live');
+
+    let faultActive = false;
+    try {
+      record('freshness-fault-injected', 'HTTP 200 from POST /api/control/fault { kind: "socket-drop", value: 100 }', 'injecting fault');
+      const injectRes = await fetch(`${API_URL}/api/control/fault`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'socket-drop', value: 100 }),
+      });
+      if (!injectRes.ok) {
+        record('freshness-fault-injected', 'HTTP 200', `HTTP ${injectRes.status}`);
+        throw new Error(`Failed to inject socket-drop fault: HTTP ${injectRes.status}`);
+      }
+      faultActive = true;
+
+      record('freshness-leaves-live', 'first drone badge becomes Delayed or Stale (not Live/Disconnected)', 'polling badge');
+      await expect
+        .poll(
+          async () => {
+            const text = (await firstDroneBadge.innerText()).trim();
+            record('freshness-leaves-live', 'Delayed or Stale', text);
+            return text;
+          },
+          {
+            timeout: TIMEOUT,
+            message: 'Expected drone freshness badge to transition to Delayed or Stale after 100% telemetry drop',
+          },
+        )
+        .toMatch(/^(Delayed|Stale)$/);
+
+      record('freshness-fault-cleared', 'HTTP 200 from DELETE /api/control/fault', 'clearing faults');
+      const clearRes = await fetch(`${API_URL}/api/control/fault`, { method: 'DELETE' });
+      if (!clearRes.ok) {
+        record('freshness-fault-cleared', 'HTTP 200', `HTTP ${clearRes.status}`);
+        throw new Error(`Failed to clear faults: HTTP ${clearRes.status}`);
+      }
+      faultActive = false;
+
+      record('freshness-returns-live', 'first drone badge returns to Live', 'polling badge');
+      await expect
+        .poll(async () => (await firstDroneBadge.innerText()).trim(), {
+          timeout: TIMEOUT,
+          message: 'Expected drone freshness badge to return to Live after clearing fault',
+        })
+        .toBe('Live');
+    } finally {
+      if (faultActive) {
+        await fetch(`${API_URL}/api/control/fault`, { method: 'DELETE' }).catch(() => undefined);
+      }
+    }
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();

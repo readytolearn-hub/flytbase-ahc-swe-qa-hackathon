@@ -48,4 +48,19 @@ describe('computeFreshness', () => {
       computeFreshness({ lastMessageTimestamp: now - 15_000, socketConnected: true, now }),
     ).toBe('Stale');
   });
+
+  it('returns Live for Delayed and Stale ages when bugStaleAsLive is true', () => {
+    expect(
+      computeFreshness({ lastMessageTimestamp: now - 3000, socketConnected: true, now, bugStaleAsLive: true }),
+    ).toBe('Live');
+    expect(
+      computeFreshness({ lastMessageTimestamp: now - 10_000, socketConnected: true, now, bugStaleAsLive: true }),
+    ).toBe('Live');
+    expect(
+      computeFreshness({ lastMessageTimestamp: null, socketConnected: true, now, bugStaleAsLive: true }),
+    ).toBe('Unavailable');
+    expect(
+      computeFreshness({ lastMessageTimestamp: now - 10_000, socketConnected: false, now, bugStaleAsLive: true }),
+    ).toBe('Disconnected');
+  });
 });

@@ -17,12 +17,13 @@ export function computeFreshness(params: {
   lastMessageTimestamp: number | null;
   socketConnected: boolean;
   now?: number;
+  bugStaleAsLive?: boolean;
 }): FreshnessState {
   if (params.lastMessageTimestamp === null) return 'Unavailable';
   if (!params.socketConnected) return 'Disconnected';
   const now = params.now ?? Date.now();
   const age = now - params.lastMessageTimestamp;
-  if (age < 2000) return 'Live';
+  if (age < 2000 || params.bugStaleAsLive) return 'Live';
   if (age < 5000) return 'Delayed';
   return 'Stale';
 }
