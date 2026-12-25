@@ -57,6 +57,7 @@ interface StoredIncident {
   participants: StoredParticipant[];
   messages: ChatMessage[];
   pins: MapPin[];
+  timeline: PublicIncidentEvent[];
   seenChatEventIds: Set<string>;
   seenPinEventIds: Set<string>;
   seq: number;
@@ -79,6 +80,7 @@ export interface IncidentStoreOptions {
   bugEndKeepsAccess?: boolean;
   bugNonownerEnd?: boolean;
   bugPinDuplicate?: boolean;
+  bugHistoryOrder?: boolean;
 }
 
 function hashToken(token: string): string {
@@ -137,6 +139,7 @@ export class IncidentStore {
   private readonly bugEndKeepsAccess: boolean;
   private readonly bugNonownerEnd: boolean;
   private readonly bugPinDuplicate: boolean;
+  private readonly bugHistoryOrder: boolean;
   private readonly incidents = new Map<string, StoredIncident>();
 
   constructor(opts: IncidentStoreOptions) {
@@ -146,6 +149,7 @@ export class IncidentStore {
     this.bugEndKeepsAccess = Boolean(opts.bugEndKeepsAccess);
     this.bugNonownerEnd = Boolean(opts.bugNonownerEnd);
     this.bugPinDuplicate = Boolean(opts.bugPinDuplicate);
+    this.bugHistoryOrder = Boolean(opts.bugHistoryOrder);
     this.replayLog();
   }
 
@@ -199,6 +203,7 @@ export class IncidentStore {
           participants: [owner],
           messages: [],
           pins: [],
+          timeline: [toPublicIncidentEvent(event)],
           seenChatEventIds: new Set<string>(),
           seenPinEventIds: new Set<string>(),
           seq: event.seq,
@@ -219,6 +224,7 @@ export class IncidentStore {
           joinedAt: event.timestamp,
           location: event.payload.location ?? inc.location,
         });
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
       case 'leave': {
@@ -228,6 +234,7 @@ export class IncidentStore {
         inc.participants = inc.participants.filter(
           (p) => p.participantId !== event.payload.participantId,
         );
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
       case 'location': {
@@ -238,6 +245,7 @@ export class IncidentStore {
           (p) => p.participantId === event.payload.participantId,
         );
         if (target) target.location = event.payload.location;
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
       case 'end': {
@@ -246,6 +254,7 @@ export class IncidentStore {
         inc.seq = event.seq;
         inc.status = 'ended';
         inc.endedAt = event.timestamp;
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
       case 'chat_message': {
@@ -262,6 +271,7 @@ export class IncidentStore {
           timestamp: event.timestamp,
           seq: event.seq,
         });
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
       case 'pin': {
@@ -278,6 +288,7 @@ export class IncidentStore {
           timestamp: event.timestamp,
           seq: event.seq,
         });
+        inc.timeline.push(toPublicIncidentEvent(event));
         break;
       }
     }
@@ -290,6 +301,18 @@ export class IncidentStore {
       if (!viewerParticipantId) return false;
       return m.fromParticipantId === viewerParticipantId || m.toParticipantId === viewerParticipantId;
     });
+    const visibleTimeline = inc.timeline.filter((ev) => {
+      if (ev.type !== 'chat_message') return true;
+      if (ev.payload.toParticipantId === null) return true;
+      if (!viewerParticipantId) return false;
+      return (
+        ev.payload.fromParticipantId === viewerParticipantId ||
+        ev.payload.toParticipantId === viewerParticipantId
+      );
+    });
+    const orderedTimeline = this.bugHistoryOrder
+      ? [...visibleTimeline].reverse()
+      : visibleTimeline;
     return {
       incidentId: inc.incidentId,
       name: inc.name,
@@ -299,6 +322,7 @@ export class IncidentStore {
       participants: inc.participants.map(({ sessionId: _s, ...p }) => p),
       messages: visibleMessages,
       pins: [...inc.pins],
+      timeline: orderedTimeline,
       seq: inc.seq,
       createdAt: inc.createdAt,
       endedAt: inc.endedAt,

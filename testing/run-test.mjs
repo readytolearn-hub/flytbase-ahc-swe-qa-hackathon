@@ -559,6 +559,24 @@ async function main() {
       await contextD.close();
     }
 
+    // 3f. Timeline panel shows events in strictly increasing seq order while active
+    record('timeline-seq-order-active', 'timeline entries strictly increasing by seq', 'reloading Context A to verify backend timeline order');
+    await pageA.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+    await expect(pageA.locator('[data-testid="incident-timeline"]')).toBeVisible({ timeout: TIMEOUT });
+    const activeSeqs = await pageA
+      .locator('[data-testid="timeline-entry"]')
+      .evaluateAll((els) => els.map((el) => Number(el.getAttribute('data-seq'))));
+    if (activeSeqs.length < 2) {
+      record('timeline-seq-order-active', '>= 2 timeline entries', activeSeqs);
+      throw new Error(`Expected >= 2 timeline entries, got ${JSON.stringify(activeSeqs)}`);
+    }
+    for (let i = 1; i < activeSeqs.length; i++) {
+      if (!(activeSeqs[i] > activeSeqs[i - 1])) {
+        record('timeline-seq-order-active', 'strictly increasing seq order', activeSeqs);
+        throw new Error(`Timeline out of seq order while active: ${JSON.stringify(activeSeqs)}`);
+      }
+    }
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();
@@ -566,12 +584,31 @@ async function main() {
       timeout: TIMEOUT,
     });
 
-    record('reload-C-after-end', 'Context C shows ended state and hides Join', 'reloading Context C');
-    await pageC.reload();
+    // 4a. Owner reloads after end -> full read-only Timeline still visible in seq order, inputs hidden
+    record('timeline-owner-ended-readonly', 'owner sees read-only seq-ordered timeline after end with actions hidden', 'reloading Context A after end');
+    await pageA.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+    await expect(pageA.locator('[data-testid="incident-timeline"]')).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageA.getByRole('button', { name: 'Send' })).toHaveCount(0);
+    await expect(pageA.getByRole('button', { name: 'Place pin' })).toHaveCount(0);
+    await expect(pageA.getByRole('button', { name: 'Leave' })).toHaveCount(0);
+    await expect(pageA.getByRole('button', { name: 'End Incident' })).toHaveCount(0);
+    const endedOwnerSeqs = await pageA
+      .locator('[data-testid="timeline-entry"]')
+      .evaluateAll((els) => els.map((el) => Number(el.getAttribute('data-seq'))));
+    for (let i = 1; i < endedOwnerSeqs.length; i++) {
+      if (!(endedOwnerSeqs[i] > endedOwnerSeqs[i - 1])) {
+        record('timeline-owner-ended-readonly', 'strictly increasing seq order after end', endedOwnerSeqs);
+        throw new Error(`Owner post-end timeline out of seq order: ${JSON.stringify(endedOwnerSeqs)}`);
+      }
+    }
+
+    record('reload-C-after-end', 'Context C shows ended state, hides Join, and redacts timeline', 'reloading Context C');
+    await pageC.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
     await expect(pageC.getByText('This incident has ended. Joins and actions are disabled.')).toBeVisible({
       timeout: TIMEOUT,
     });
     await expect(pageC.getByRole('button', { name: 'Join Incident' })).toBeHidden({ timeout: TIMEOUT });
+    await expect(pageC.locator('[data-testid="incident-timeline"]')).toHaveCount(0);
 
     record('post-end-join-rejected', 'join rejected (HTTP 4xx) after incident end', 'sending join request');
     const joinRes = await pageC.evaluate(

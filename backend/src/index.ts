@@ -15,6 +15,7 @@ const { httpServer, sim, video } = createApp({
   bugEndKeepsAccess: config.bugEndKeepsAccess,
   bugNonownerEnd: config.bugNonownerEnd,
   bugPinDuplicate: config.bugPinDuplicate,
+  bugHistoryOrder: config.bugHistoryOrder,
 });
 
 httpServer.listen(config.port, () => {

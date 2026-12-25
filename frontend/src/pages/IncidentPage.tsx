@@ -50,6 +50,10 @@ function applyIncidentEvent(
 ): Incident | EndedIncidentSummary {
   if (!isFullIncident(prev)) return prev;
   if (event.incidentId !== prev.incidentId || event.seq <= prev.seq) return prev;
+  const existingTimeline = prev.timeline ?? [];
+  const nextTimeline = existingTimeline.some((e) => e.seq === event.seq)
+    ? existingTimeline
+    : [...existingTimeline, event];
   switch (event.type) {
     case 'join': {
       const exists = prev.participants.some((p) => p.participantId === event.payload.participantId);
@@ -65,7 +69,7 @@ function applyIncidentEvent(
               location: event.payload.location,
             },
           ];
-      return { ...prev, seq: event.seq, participants };
+      return { ...prev, seq: event.seq, participants, timeline: nextTimeline };
     }
     case 'location':
       return {
@@ -76,12 +80,14 @@ function applyIncidentEvent(
             ? { ...p, location: event.payload.location }
             : p,
         ),
+        timeline: nextTimeline,
       };
     case 'leave':
       return {
         ...prev,
         seq: event.seq,
         participants: prev.participants.filter((p) => p.participantId !== event.payload.participantId),
+        timeline: nextTimeline,
       };
     case 'end':
       if (!isOwnerSession) {
@@ -96,11 +102,12 @@ function applyIncidentEvent(
         seq: event.seq,
         status: 'ended',
         endedAt: event.timestamp,
+        timeline: nextTimeline,
       };
     case 'chat_message': {
       const existing = prev.messages ?? [];
       if (existing.some((m) => m.eventId === event.payload.eventId)) {
-        return { ...prev, seq: event.seq };
+        return { ...prev, seq: event.seq, timeline: nextTimeline };
       }
       return {
         ...prev,
@@ -117,12 +124,13 @@ function applyIncidentEvent(
             seq: event.seq,
           },
         ],
+        timeline: nextTimeline,
       };
     }
     case 'pin': {
       const existing = prev.pins ?? [];
       if (existing.some((p) => p.id === event.payload.id)) {
-        return { ...prev, seq: event.seq };
+        return { ...prev, seq: event.seq, timeline: nextTimeline };
       }
       return {
         ...prev,
@@ -139,10 +147,11 @@ function applyIncidentEvent(
             seq: event.seq,
           },
         ],
+        timeline: nextTimeline,
       };
     }
     default:
-      return { ...prev, seq: event.seq };
+      return { ...prev, seq: event.seq, timeline: nextTimeline };
   }
 }
 
@@ -1104,6 +1113,68 @@ export function IncidentPage() {
                   )}
                 </section>
               </div>
+            )}
+
+            {fullIncident && fullIncident.timeline && (
+              <section className="incident-timeline-box" data-testid="incident-timeline">
+                <h3>Timeline ({fullIncident.timeline.length})</h3>
+                <ul className="incident-timeline-list" data-testid="timeline-list">
+                  {fullIncident.timeline.map((ev) => {
+                    const nameOf = (pid: string | undefined) =>
+                      pid
+                        ? fullIncident.participants.find((p) => p.participantId === pid)?.displayName ?? pid
+                        : '—';
+                    let actor = '—';
+                    let summary = '';
+                    switch (ev.type) {
+                      case 'create':
+                        actor = ev.payload.owner.displayName;
+                        summary = `created "${ev.payload.name}"`;
+                        break;
+                      case 'join':
+                        actor = ev.payload.displayName;
+                        summary = 'joined incident';
+                        break;
+                      case 'leave':
+                        actor = nameOf(ev.payload.participantId);
+                        summary = 'left incident';
+                        break;
+                      case 'location':
+                        actor = nameOf(ev.payload.participantId);
+                        summary = `${ev.payload.location.lat.toFixed(5)}, ${ev.payload.location.lng.toFixed(5)}`;
+                        break;
+                      case 'chat_message':
+                        actor = nameOf(ev.payload.fromParticipantId);
+                        summary = `${ev.payload.toParticipantId ? `[DM→${nameOf(ev.payload.toParticipantId)}] ` : '[All] '}${ev.payload.text}`;
+                        break;
+                      case 'pin':
+                        actor = nameOf(ev.payload.createdByParticipantId);
+                        summary = `pin "${ev.payload.label}" (${ev.payload.location.lat.toFixed(5)}, ${ev.payload.location.lng.toFixed(5)})`;
+                        break;
+                      case 'end':
+                        actor = nameOf(ev.payload.endedByParticipantId);
+                        summary = 'ended incident';
+                        break;
+                    }
+                    const hhmmss = new Date(ev.timestamp).toLocaleTimeString('en-GB', { hour12: false });
+                    return (
+                      <li
+                        key={`${ev.seq}-${ev.type}`}
+                        className="incident-timeline-row"
+                        data-testid="timeline-entry"
+                        data-seq={ev.seq}
+                        data-type={ev.type}
+                      >
+                        <span className="muted">#{ev.seq}</span>
+                        <span className="muted">{hhmmss}</span>
+                        <span className="incident-timeline-type">{ev.type}</span>
+                        <span>{actor}</span>
+                        <span className="muted">{summary}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             )}
 
             {!isEnded && (currentParticipant || isOwner) && (

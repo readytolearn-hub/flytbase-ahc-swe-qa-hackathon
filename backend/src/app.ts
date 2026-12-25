@@ -27,6 +27,7 @@ export interface AppOptions {
   bugEndKeepsAccess?: boolean;
   bugNonownerEnd?: boolean;
   bugPinDuplicate?: boolean;
+  bugHistoryOrder?: boolean;
 }
 
 const backendRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,6 +45,7 @@ export function createApp(opts: AppOptions) {
     bugEndKeepsAccess: opts.bugEndKeepsAccess,
     bugNonownerEnd: opts.bugNonownerEnd,
     bugPinDuplicate: opts.bugPinDuplicate,
+    bugHistoryOrder: opts.bugHistoryOrder,
   });
   const startedAt = Date.now();
   let simConnected = false;

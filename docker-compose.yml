@@ -32,6 +32,7 @@ services:
       BUG_END_KEEPS_ACCESS: ${BUG_END_KEEPS_ACCESS:-false}
       BUG_NONOWNER_END: ${BUG_NONOWNER_END:-false}
       BUG_PIN_DUPLICATE: ${BUG_PIN_DUPLICATE:-false}
+      BUG_HISTORY_ORDER: ${BUG_HISTORY_ORDER:-false}
     volumes:
       - ./backend/data:/app/backend/data
     healthcheck:

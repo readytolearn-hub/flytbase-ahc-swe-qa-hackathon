@@ -272,6 +272,7 @@ export interface Incident {
   participants: IncidentParticipant[];
   messages?: ChatMessage[];
   pins?: MapPin[];
+  timeline?: PublicIncidentEvent[];
   seq: number;
   createdAt: number;
   endedAt: number | null;

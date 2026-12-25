@@ -22,6 +22,7 @@ async function startTestApp(opts: {
   bugNonownerEnd?: boolean;
   bugEndKeepsAccess?: boolean;
   bugPinDuplicate?: boolean;
+  bugHistoryOrder?: boolean;
 }) {
   const app = createApp({
     simSharedSecret: 'sim-secret',
@@ -37,6 +38,7 @@ async function startTestApp(opts: {
     bugNonownerEnd: opts.bugNonownerEnd ?? false,
     bugEndKeepsAccess: opts.bugEndKeepsAccess ?? false,
     bugPinDuplicate: opts.bugPinDuplicate ?? false,
+    bugHistoryOrder: opts.bugHistoryOrder ?? false,
   });
   cleanupApps.push(app);
   await new Promise<void>((r) => app.httpServer.listen(0, r));
@@ -634,5 +636,87 @@ describe('incidents core', () => {
       .get(`/api/incidents/${incident.incidentId}`)
       .query({ token: inviteToken });
     expect(fetched.body.incident.pins).toHaveLength(2);
+  });
+
+  it('returns timeline in seq order, filters directs by viewer, and redacts non-owner after end', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Timeline Test', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken, ownerToken, participantId: aliceId } = created.body;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Bob', sessionId: 'sess-b' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Charlie', sessionId: 'sess-c' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 't-dm-1', toParticipantId: aliceId, text: 'owner-only-dm' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 't-all-1', text: 'public-msg' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 't-pin-1', label: 'Base', location: { lat: 18.561, lng: 73.697 } });
+
+    const charlieGet = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-c')
+      .query({ token: inviteToken });
+    const charlieSeqs = charlieGet.body.incident.timeline.map((e: { seq: number }) => e.seq);
+    expect(charlieSeqs).toEqual([...charlieSeqs].sort((a, b) => a - b));
+    expect(JSON.stringify(charlieGet.body.incident.timeline)).not.toContain('owner-only-dm');
+    expect(JSON.stringify(charlieGet.body.incident.timeline)).toContain('public-msg');
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/end`)
+      .send({ ownerToken });
+
+    // Owner gets full ended timeline including direct message
+    const ownerEnded = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-owner-token', ownerToken)
+      .set('x-session-id', 'sess-a');
+    expect(ownerEnded.body.incident.status).toBe('ended');
+    const ownerSeqs = ownerEnded.body.incident.timeline.map((e: { seq: number }) => e.seq);
+    expect(ownerSeqs).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(JSON.stringify(ownerEnded.body.incident.timeline)).toContain('owner-only-dm');
+
+    // Non-owner gets redacted summary (no timeline)
+    const nonOwnerEnded = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-c')
+      .query({ token: inviteToken });
+    expect(nonOwnerEnded.body.incident.status).toBe('ended');
+    expect(nonOwnerEnded.body.incident.timeline).toBeUndefined();
+  });
+
+  it('returns timeline out of seq order when BUG_HISTORY_ORDER is enabled (chat/pins unaffected)', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir, bugHistoryOrder: true });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Bug History Order', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken } = created.body;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'ho-m1', text: 'first' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'ho-m2', text: 'second' });
+
+    const fetched = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-a')
+      .query({ token: inviteToken });
+    const seqs = fetched.body.incident.timeline.map((e: { seq: number }) => e.seq);
+    expect(seqs).toEqual([3, 2, 1]);
+    expect(fetched.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['first', 'second']);
   });
 });

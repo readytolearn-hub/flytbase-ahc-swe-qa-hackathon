@@ -24,4 +24,5 @@ export const config = {
   bugEndKeepsAccess: (env.BUG_END_KEEPS_ACCESS ?? 'false') === 'true',
   bugNonownerEnd: (env.BUG_NONOWNER_END ?? 'false') === 'true',
   bugPinDuplicate: (env.BUG_PIN_DUPLICATE ?? 'false') === 'true',
+  bugHistoryOrder: (env.BUG_HISTORY_ORDER ?? 'false') === 'true',
 };
