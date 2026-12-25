@@ -495,19 +495,53 @@ async function main() {
     record('chat-privacy', 'direct B->A visible in A & B, hidden from C; All visible in A, B, C', 'sending chat messages from Context B');
     const dmText = `DM-${timestamp}`;
     const allText = `ALL-${timestamp}`;
-    await pageB.getByLabel('Chat recipient').selectOption({ label: 'Alice' });
+    await pageB.locator('[data-testid="chat-recipients"]').getByLabel('Alice').check();
     await pageB.getByLabel('Chat message').fill(dmText);
     await pageB.locator('[data-testid="incident-chat"] button[type="submit"]').click();
     await expect(pageA.locator('[data-testid="chat-message"]', { hasText: dmText })).toBeVisible({ timeout: TIMEOUT });
     await expect(pageB.locator('[data-testid="chat-message"]', { hasText: dmText })).toBeVisible({ timeout: TIMEOUT });
     await expect(pageC.locator('[data-testid="chat-message"]', { hasText: dmText })).toHaveCount(0);
 
-    await pageB.getByLabel('Chat recipient').selectOption('');
+    await pageB.locator('[data-testid="chat-recipients"]').getByLabel('All').check();
     await pageB.getByLabel('Chat message').fill(allText);
     await pageB.locator('[data-testid="incident-chat"] button[type="submit"]').click();
     await expect(pageA.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
     await expect(pageB.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
     await expect(pageC.locator('[data-testid="chat-message"]', { hasText: allText })).toBeVisible({ timeout: TIMEOUT });
+
+    // Group-of-one check: A sends to [Bob] via toParticipantIds -> A & B see it, C does not
+    record('group-chat-privacy', 'A->[B] group message visible in A & B, hidden from C', 'posting group message from Context A');
+    const groupText = `GRP-${timestamp}`;
+    const groupRes = await pageA.evaluate(
+      async ({ apiUrl, incidentId, token, groupText, eventId }) => {
+        const sessionId = sessionStorage.getItem('incident_session_id');
+        const incRes = await fetch(
+          `${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}?token=${encodeURIComponent(token)}`,
+        );
+        const incBody = await incRes.json();
+        const bob = (incBody?.incident?.participants ?? []).find((p) => p.displayName === 'Bob');
+        if (!bob) return { status: 0, error: 'Bob not found' };
+        const res = await fetch(`${apiUrl}/api/incidents/${encodeURIComponent(incidentId)}/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            sessionId,
+            eventId,
+            toParticipantIds: [bob.participantId],
+            text: groupText,
+          }),
+        });
+        return { status: res.status };
+      },
+      { apiUrl: API_URL, incidentId, token, groupText, eventId: `grp-${timestamp}` },
+    );
+    if (groupRes.status !== 200) {
+      throw new Error(`Expected 200 for group chat post, got ${JSON.stringify(groupRes)}`);
+    }
+    await expect(pageA.locator('[data-testid="chat-message"]', { hasText: groupText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageB.locator('[data-testid="chat-message"]', { hasText: groupText })).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageC.locator('[data-testid="chat-message"]', { hasText: groupText })).toHaveCount(0);
 
     record('pin-dedup', 'sending same pin eventId twice yields exactly 1 map pin', 'posting duplicate pin eventId');
     const pinEventId = `pin-dedup-${timestamp}`;

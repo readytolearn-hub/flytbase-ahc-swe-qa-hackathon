@@ -240,6 +240,7 @@ export interface ChatMessage {
   eventId: string;
   fromParticipantId: string;
   toParticipantId: string | null;
+  toParticipantIds?: string[];
   text: string;
   timestamp: number;
   seq: number;
@@ -340,6 +341,7 @@ export type IncidentChatMessageEvent = IncidentEventBase & {
     eventId: string;
     fromParticipantId: string;
     toParticipantId: string | null;
+    toParticipantIds?: string[];
     text: string;
   };
 };

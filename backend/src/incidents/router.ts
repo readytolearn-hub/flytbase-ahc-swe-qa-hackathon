@@ -79,6 +79,17 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
     }
   });
 
+  // Strict header-only owner auth for closed incident timeline (no query/body token accepted).
+  router.get('/:incidentId/timeline', (req, res) => {
+    try {
+      const ownerToken = req.get('x-owner-token');
+      const result = deps.store.getTimeline(req.params.incidentId, ownerToken);
+      res.json(result);
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
   router.post('/:incidentId/join', (req, res) => {
     try {
       const token = extractToken(req);
@@ -172,9 +183,10 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
     try {
       const token = extractToken(req);
       const sessionId = extractSessionId(req);
-      const { eventId, toParticipantId, text } = (req.body ?? {}) as {
+      const { eventId, toParticipantId, toParticipantIds, text } = (req.body ?? {}) as {
         eventId?: unknown;
         toParticipantId?: unknown;
+        toParticipantIds?: unknown;
         text?: unknown;
       };
       const result = deps.store.addMessage({
@@ -183,6 +195,7 @@ export function incidentRouter(deps: IncidentRouterDeps): Router {
         sessionId,
         eventId,
         toParticipantId,
+        toParticipantIds,
         text,
       });
       if (result.event) {

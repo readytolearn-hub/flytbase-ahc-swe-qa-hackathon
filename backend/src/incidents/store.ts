@@ -87,6 +87,30 @@ function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+function normalizeRecipientIds(msg: {
+  toParticipantId: string | null;
+  toParticipantIds?: string[];
+}): string[] {
+  if (Array.isArray(msg.toParticipantIds)) {
+    return msg.toParticipantIds;
+  }
+  return msg.toParticipantId ? [msg.toParticipantId] : [];
+}
+
+function isMessageVisibleTo(
+  msg: {
+    fromParticipantId: string;
+    toParticipantId: string | null;
+    toParticipantIds?: string[];
+  },
+  viewerParticipantId: string | null | undefined,
+): boolean {
+  const recipients = normalizeRecipientIds(msg);
+  if (recipients.length === 0) return true;
+  if (!viewerParticipantId) return false;
+  return msg.fromParticipantId === viewerParticipantId || recipients.includes(viewerParticipantId);
+}
+
 function safeEqualHex(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'hex');
   const bufB = Buffer.from(b, 'hex');
@@ -262,11 +286,13 @@ export class IncidentStore {
         if (!inc) return;
         inc.seq = event.seq;
         inc.seenChatEventIds.add(event.payload.eventId);
+        const normalizedIds = normalizeRecipientIds(event.payload);
         inc.messages.push({
           id: event.payload.id,
           eventId: event.payload.eventId,
           fromParticipantId: event.payload.fromParticipantId,
-          toParticipantId: event.payload.toParticipantId,
+          toParticipantId: event.payload.toParticipantId ?? (normalizedIds.length === 1 ? normalizedIds[0] : null),
+          toParticipantIds: normalizedIds,
           text: event.payload.text,
           timestamp: event.timestamp,
           seq: event.seq,
@@ -295,20 +321,11 @@ export class IncidentStore {
   }
 
   private toPublicIncident(inc: StoredIncident, viewerParticipantId?: string | null): Incident {
-    // Only return "All" messages when viewerParticipantId is absent — never leak directs.
-    const visibleMessages = inc.messages.filter((m) => {
-      if (m.toParticipantId === null) return true;
-      if (!viewerParticipantId) return false;
-      return m.fromParticipantId === viewerParticipantId || m.toParticipantId === viewerParticipantId;
-    });
+    // Only return "All" messages when viewerParticipantId is absent — never leak directs/groups.
+    const visibleMessages = inc.messages.filter((m) => isMessageVisibleTo(m, viewerParticipantId));
     const visibleTimeline = inc.timeline.filter((ev) => {
       if (ev.type !== 'chat_message') return true;
-      if (ev.payload.toParticipantId === null) return true;
-      if (!viewerParticipantId) return false;
-      return (
-        ev.payload.fromParticipantId === viewerParticipantId ||
-        ev.payload.toParticipantId === viewerParticipantId
-      );
+      return isMessageVisibleTo(ev.payload, viewerParticipantId);
     });
     const orderedTimeline = this.bugHistoryOrder
       ? [...visibleTimeline].reverse()
@@ -393,6 +410,35 @@ export class IncidentStore {
     }
     const viewerParticipantId = this.participantIdForSession(incidentId, sessionId);
     return this.toPublicIncident(inc, viewerParticipantId);
+  }
+
+  getTimeline(
+    incidentId: string,
+    ownerToken: unknown,
+  ): {
+    incidentId: string;
+    endedAt: number | null;
+    events: PublicIncidentEvent[];
+  } {
+    const inc = this.incidents.get(incidentId);
+    if (!inc) throw new IncidentError(404, 'incident not found');
+    if (!this.isOwnerToken(inc, ownerToken)) {
+      throw new IncidentError(403, 'invalid or missing owner token');
+    }
+    if (inc.status !== 'ended') {
+      throw new IncidentError(409, 'incident has not ended');
+    }
+    const ownerId = inc.ownerParticipantId;
+    const visibleEvents = inc.timeline.filter((ev) => {
+      if (ev.type !== 'chat_message') return true;
+      return isMessageVisibleTo(ev.payload, ownerId);
+    });
+    const events = this.bugHistoryOrder ? [...visibleEvents].reverse() : visibleEvents;
+    return {
+      incidentId: inc.incidentId,
+      endedAt: inc.endedAt,
+      events,
+    };
   }
 
   create(params: {
@@ -657,6 +703,7 @@ export class IncidentStore {
     sessionId: unknown;
     eventId: unknown;
     toParticipantId?: unknown;
+    toParticipantIds?: unknown;
     text: unknown;
   }): {
     message: ChatMessage;
@@ -682,15 +729,39 @@ export class IncidentStore {
       return { message: existing, event: null, recipientIds: null };
     }
 
-    let toParticipantId: string | null = null;
-    if (typeof params.toParticipantId === 'string' && params.toParticipantId.trim().length > 0) {
-      const targetId = params.toParticipantId.trim();
+    const hasSingle =
+      typeof params.toParticipantId === 'string' && params.toParticipantId.trim().length > 0;
+    const hasGroup = params.toParticipantIds !== undefined && params.toParticipantIds !== null;
+    if (hasSingle && hasGroup) {
+      throw new IncidentError(400, 'cannot specify both toParticipantId and toParticipantIds');
+    }
+
+    let normalizedRecipients: string[] = [];
+    if (hasGroup) {
+      if (!Array.isArray(params.toParticipantIds) || params.toParticipantIds.length === 0) {
+        throw new IncidentError(400, 'toParticipantIds must be a non-empty array');
+      }
+      const cleaned: string[] = [];
+      for (const rawId of params.toParticipantIds) {
+        if (typeof rawId !== 'string' || rawId.trim().length === 0) {
+          throw new IncidentError(400, 'invalid participant id in toParticipantIds');
+        }
+        const trimmed = rawId.trim();
+        if (!inc.participants.some((p) => p.participantId === trimmed)) {
+          throw new IncidentError(400, `unknown recipient participant: ${trimmed}`);
+        }
+        if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
+      }
+      normalizedRecipients = cleaned;
+    } else if (hasSingle) {
+      const targetId = (params.toParticipantId as string).trim();
       if (!inc.participants.some((p) => p.participantId === targetId)) {
         throw new IncidentError(404, 'recipient participant not found');
       }
-      toParticipantId = targetId;
+      normalizedRecipients = [targetId];
     }
 
+    const canonicalSingle = normalizedRecipients.length === 1 ? normalizedRecipients[0] : null;
     const id = `msg_${randomBytes(6).toString('hex')}`;
     const event: IncidentEvent = {
       incidentId: inc.incidentId,
@@ -701,7 +772,8 @@ export class IncidentStore {
         id,
         eventId,
         fromParticipantId: sender.participantId,
-        toParticipantId,
+        toParticipantId: canonicalSingle,
+        toParticipantIds: normalizedRecipients,
         text,
       },
     };
@@ -710,7 +782,10 @@ export class IncidentStore {
     return {
       message,
       event: toPublicIncidentEvent(event),
-      recipientIds: toParticipantId ? [sender.participantId, toParticipantId] : null,
+      recipientIds:
+        normalizedRecipients.length > 0
+          ? [...new Set([sender.participantId, ...normalizedRecipients])]
+          : null,
     };
   }
 

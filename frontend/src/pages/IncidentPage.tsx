@@ -120,6 +120,7 @@ function applyIncidentEvent(
             eventId: event.payload.eventId,
             fromParticipantId: event.payload.fromParticipantId,
             toParticipantId: event.payload.toParticipantId,
+            toParticipantIds: event.payload.toParticipantIds,
             text: event.payload.text,
             timestamp: event.timestamp,
             seq: event.seq,
@@ -307,7 +308,7 @@ export function IncidentPage() {
   const [acting, setActing] = useState(false);
   const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null);
   const [chatText, setChatText] = useState('');
-  const [chatRecipient, setChatRecipient] = useState('');
+  const [selectedRecipients, setSelectedRecipients] = useState<string[]>([]);
   const [pinLabel, setPinLabel] = useState('');
   const [participantId, setParticipantId] = useState<string | null>(() =>
     incidentId ? getStoredParticipantId(incidentId) : null,
@@ -576,7 +577,7 @@ export function IncidentPage() {
         token,
         sessionId,
         eventId,
-        toParticipantId: chatRecipient || null,
+        toParticipantIds: selectedRecipients.length > 0 ? selectedRecipients : undefined,
         text: chatText.trim(),
       });
       setChatText('');
@@ -1043,20 +1044,32 @@ export function IncidentPage() {
                       const fromName =
                         fullIncident.participants.find((p) => p.participantId === msg.fromParticipantId)
                           ?.displayName ?? msg.fromParticipantId;
-                      const toName = msg.toParticipantId
-                        ? fullIncident.participants.find((p) => p.participantId === msg.toParticipantId)
-                            ?.displayName ?? msg.toParticipantId
+                      const recipientIds =
+                        Array.isArray(msg.toParticipantIds) && msg.toParticipantIds.length > 0
+                          ? msg.toParticipantIds
+                          : msg.toParticipantId
+                            ? [msg.toParticipantId]
+                            : [];
+                      const isRestricted = recipientIds.length > 0;
+                      const toLabel = isRestricted
+                        ? `to ${recipientIds
+                            .map(
+                              (rid) =>
+                                fullIncident.participants.find((p) => p.participantId === rid)
+                                  ?.displayName ?? rid,
+                            )
+                            .join(', ')}`
                         : 'All';
                       return (
                         <li
                           key={msg.id}
-                          className={`incident-chat-row${msg.toParticipantId ? ' direct' : ''}`}
+                          className={`incident-chat-row${isRestricted ? ' direct' : ''}`}
                           data-testid="chat-message"
                           data-event-id={msg.eventId}
-                          data-direct={msg.toParticipantId ? 'true' : 'false'}
+                          data-direct={isRestricted ? 'true' : 'false'}
                         >
                           <div className="muted" style={{ fontSize: 10 }}>
-                            {fromName} → {toName}
+                            {fromName} → {toLabel}
                           </div>
                           <div>{msg.text}</div>
                         </li>
@@ -1065,21 +1078,38 @@ export function IncidentPage() {
                   </ul>
                   {!isEnded && currentParticipant && (
                     <form className="incident-inline-form" onSubmit={handleSendMessage}>
-                      <select
-                        className="incident-input"
-                        aria-label="Chat recipient"
-                        value={chatRecipient}
-                        onChange={(e) => setChatRecipient(e.target.value)}
-                      >
-                        <option value="">All</option>
+                      <div className="incident-recipients" data-testid="chat-recipients">
+                        <label className="incident-recipient-chip">
+                          <input
+                            type="checkbox"
+                            checked={selectedRecipients.length === 0}
+                            onChange={() => setSelectedRecipients([])}
+                          />
+                          All
+                        </label>
                         {fullIncident.participants
                           .filter((p) => p.participantId !== currentParticipant.participantId)
-                          .map((p) => (
-                            <option key={p.participantId} value={p.participantId}>
-                              {p.displayName}
-                            </option>
-                          ))}
-                      </select>
+                          .map((p) => {
+                            const checked = selectedRecipients.includes(p.participantId);
+                            return (
+                              <label key={p.participantId} className="incident-recipient-chip">
+                                <input
+                                  type="checkbox"
+                                  data-recipient-id={p.participantId}
+                                  checked={checked}
+                                  onChange={() =>
+                                    setSelectedRecipients((prev) =>
+                                      prev.includes(p.participantId)
+                                        ? prev.filter((id) => id !== p.participantId)
+                                        : [...prev, p.participantId],
+                                    )
+                                  }
+                                />
+                                {p.displayName}
+                              </label>
+                            );
+                          })}
+                      </div>
                       <input
                         className="incident-input"
                         type="text"
@@ -1159,10 +1189,19 @@ export function IncidentPage() {
                         actor = nameOf(ev.payload.participantId);
                         summary = `${ev.payload.location.lat.toFixed(5)}, ${ev.payload.location.lng.toFixed(5)}`;
                         break;
-                      case 'chat_message':
+                      case 'chat_message': {
                         actor = nameOf(ev.payload.fromParticipantId);
-                        summary = `${ev.payload.toParticipantId ? `[DM→${nameOf(ev.payload.toParticipantId)}] ` : '[All] '}${ev.payload.text}`;
+                        const rids =
+                          Array.isArray(ev.payload.toParticipantIds) && ev.payload.toParticipantIds.length > 0
+                            ? ev.payload.toParticipantIds
+                            : ev.payload.toParticipantId
+                              ? [ev.payload.toParticipantId]
+                              : [];
+                        const prefix =
+                          rids.length === 0 ? '[All] ' : `[DM→${rids.map((id) => nameOf(id)).join(', ')}] `;
+                        summary = `${prefix}${ev.payload.text}`;
                         break;
+                      }
                       case 'pin':
                         actor = nameOf(ev.payload.createdByParticipantId);
                         summary = `pin "${ev.payload.label}" (${ev.payload.location.lat.toFixed(5)}, ${ev.payload.location.lng.toFixed(5)})`;

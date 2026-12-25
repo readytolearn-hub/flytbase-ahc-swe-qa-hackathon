@@ -146,6 +146,7 @@ export function sendIncidentMessage(params: {
   sessionId: string;
   eventId: string;
   toParticipantId?: string | null;
+  toParticipantIds?: string[];
   text: string;
 }): Promise<{ message: ChatMessage }> {
   return apiFetch<{ message: ChatMessage }>(
@@ -157,6 +158,7 @@ export function sendIncidentMessage(params: {
         sessionId: params.sessionId,
         eventId: params.eventId,
         toParticipantId: params.toParticipantId ?? undefined,
+        toParticipantIds: params.toParticipantIds ?? undefined,
         text: params.text,
       },
     },

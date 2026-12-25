@@ -719,4 +719,256 @@ describe('incidents core', () => {
     expect(seqs).toEqual([3, 2, 1]);
     expect(fetched.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['first', 'second']);
   });
+
+  it('serves GET /api/incidents/:id/timeline strictly to owner after end, filters directs, and survives replay', async () => {
+    const dataDir = makeTempDir();
+    const { app } = await startTestApp({ dataDir });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Timeline Route Test', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken, ownerToken } = created.body;
+
+    const bobJoin = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Bob', sessionId: 'sess-b' });
+    const bobId = bobJoin.body.participant.participantId;
+
+    const charlieJoin = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Charlie', sessionId: 'sess-c' });
+    const charlieId = charlieJoin.body.participant.participantId;
+
+    // Active incident -> 409 even with valid x-owner-token
+    expect(
+      (
+        await request(app.app)
+          .get(`/api/incidents/${incident.incidentId}/timeline`)
+          .set('x-owner-token', ownerToken)
+      ).status,
+    ).toBe(409);
+
+    // A -> B direct (owner is sender: MUST appear)
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'tr-dm-ab', toParticipantId: bobId, text: 'alice-to-bob' });
+
+    // B -> C direct (owner not involved: MUST NOT appear)
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'tr-dm-bc', toParticipantId: charlieId, text: 'bob-to-charlie-secret' });
+
+    // All message + pin
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-b', eventId: 'tr-all-1', text: 'all-broadcast' });
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/pins`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'tr-pin-1', label: 'Staging', location: { lat: 18.561, lng: 73.697 } });
+
+    const ended = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/end`)
+      .send({ ownerToken });
+    expect(ended.status).toBe(200);
+
+    // Missing / wrong / invite token (query or body) -> all 403
+    expect(
+      (await request(app.app).get(`/api/incidents/${incident.incidentId}/timeline`)).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .get(`/api/incidents/${incident.incidentId}/timeline`)
+          .set('x-owner-token', 'wrong-token')
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .get(`/api/incidents/${incident.incidentId}/timeline`)
+          .query({ token: inviteToken })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await request(app.app)
+          .get(`/api/incidents/${incident.incidentId}/timeline`)
+          .send({ token: inviteToken })
+      ).status,
+    ).toBe(403);
+
+    // Valid x-owner-token -> 200, ascending seq, no secrets, proper direct filtering
+    const res = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}/timeline`)
+      .set('x-owner-token', ownerToken);
+    expect(res.status).toBe(200);
+    expect(res.body.incidentId).toBe(incident.incidentId);
+    expect(res.body.endedAt).toBe(ended.body.incident.endedAt);
+
+    const seqs = res.body.events.map((e: { seq: number }) => e.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    expect(seqs.length).toBeGreaterThanOrEqual(6);
+
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).toContain('alice-to-bob');
+    expect(serialized).toContain('all-broadcast');
+    expect(serialized).toContain('Staging');
+    expect(serialized).not.toContain('bob-to-charlie-secret');
+    expect(serialized).not.toContain('TokenHash');
+    expect(serialized).not.toContain('sessionId');
+    expect(serialized).not.toContain(ownerToken);
+    expect(serialized).not.toContain(inviteToken);
+
+    // Replay into a fresh store/app instance preserves the exact timeline
+    const replayed = await startTestApp({ dataDir });
+    const replayedRes = await request(replayed.app.app)
+      .get(`/api/incidents/${incident.incidentId}/timeline`)
+      .set('x-owner-token', ownerToken);
+    expect(replayedRes.status).toBe(200);
+    expect(replayedRes.body.events).toEqual(res.body.events);
+  });
+
+  it('supports group chat (toParticipantIds) with strict validation, room privacy, dedup, and legacy JSONL replay', async () => {
+    const dataDir = makeTempDir();
+    const { app, baseUrl } = await startTestApp({ dataDir });
+
+    const created = await request(app.app)
+      .post('/api/incidents')
+      .send({ name: 'Group Chat Test', displayName: 'Alice', sessionId: 'sess-a' });
+    const { incident, inviteToken } = created.body;
+
+    const bobJoin = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Bob', sessionId: 'sess-b' });
+    const bobId = bobJoin.body.participant.participantId;
+
+    const charlieJoin = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Charlie', sessionId: 'sess-c' });
+    const charlieId = charlieJoin.body.participant.participantId;
+
+    await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/join`)
+      .send({ token: inviteToken, displayName: 'Dana', sessionId: 'sess-d' });
+
+    // Validation errors -> 400
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/messages`)
+          .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'g-empty', toParticipantIds: [], text: 'bad' })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/messages`)
+          .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'g-unknown', toParticipantIds: [bobId, 'part_missing'], text: 'bad' })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app.app)
+          .post(`/api/incidents/${incident.incidentId}/messages`)
+          .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'g-both', toParticipantId: bobId, toParticipantIds: [charlieId], text: 'bad' })
+      ).status,
+    ).toBe(400);
+
+    const sockA = await connectSocket(baseUrl);
+    const sockB = await connectSocket(baseUrl);
+    const sockC = await connectSocket(baseUrl);
+    const sockD = await connectSocket(baseUrl);
+    const evA: PublicIncidentEvent[] = [];
+    const evB: PublicIncidentEvent[] = [];
+    const evC: PublicIncidentEvent[] = [];
+    const evD: PublicIncidentEvent[] = [];
+    sockA.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evA.push(e));
+    sockB.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evB.push(e));
+    sockC.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evC.push(e));
+    sockD.on(INCIDENT_SOCKET_EVENTS.EVENT, (e: PublicIncidentEvent) => evD.push(e));
+
+    await new Promise((r) => sockA.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-a' }, r));
+    await new Promise((r) => sockB.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-b' }, r));
+    await new Promise((r) => sockC.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-c' }, r));
+    await new Promise((r) => sockD.emit(INCIDENT_SOCKET_EVENTS.SUBSCRIBE, { incidentId: incident.incidentId, token: inviteToken, sessionId: 'sess-d' }, r));
+
+    // A -> [B, C]
+    const g1 = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'g-bc', toParticipantIds: [bobId, charlieId], text: 'group-bc' });
+    expect(g1.status).toBe(200);
+    expect(g1.body.message.toParticipantIds).toEqual([bobId, charlieId]);
+    expect(g1.body.message.toParticipantId).toBeNull();
+
+    // A -> [B, B] (duplicates deduped, delivered once)
+    const gDup = await request(app.app)
+      .post(`/api/incidents/${incident.incidentId}/messages`)
+      .send({ token: inviteToken, sessionId: 'sess-a', eventId: 'g-b-dup', toParticipantIds: [bobId, bobId], text: 'only-bob' });
+    expect(gDup.status).toBe(200);
+    expect(gDup.body.message.toParticipantIds).toEqual([bobId]);
+    expect(gDup.body.message.toParticipantId).toBe(bobId);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Socket privacy
+    expect(evA.filter((e) => e.type === 'chat_message' && e.payload.text === 'group-bc')).toHaveLength(1);
+    expect(evB.filter((e) => e.type === 'chat_message' && e.payload.text === 'group-bc')).toHaveLength(1);
+    expect(evC.filter((e) => e.type === 'chat_message' && e.payload.text === 'group-bc')).toHaveLength(1);
+    expect(evD.filter((e) => e.type === 'chat_message' && e.payload.text === 'group-bc')).toHaveLength(0);
+
+    expect(evA.filter((e) => e.type === 'chat_message' && e.payload.text === 'only-bob')).toHaveLength(1);
+    expect(evB.filter((e) => e.type === 'chat_message' && e.payload.text === 'only-bob')).toHaveLength(1);
+    expect(evC.filter((e) => e.type === 'chat_message' && e.payload.text === 'only-bob')).toHaveLength(0);
+
+    // GET filtering
+    const getD = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-d')
+      .query({ token: inviteToken });
+    expect(getD.body.incident.messages).toHaveLength(0);
+    expect(JSON.stringify(getD.body.incident.timeline)).not.toContain('group-bc');
+
+    const getB = await request(app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-b')
+      .query({ token: inviteToken });
+    expect(getB.body.incident.messages.map((m: { text: string }) => m.text)).toEqual(['group-bc', 'only-bob']);
+
+    // Backward compat: append a legacy chat_message line with only toParticipantId (no toParticipantIds)
+    const logFile = join(dataDir, 'incidents.jsonl');
+    const legacyChat = {
+      incidentId: incident.incidentId,
+      seq: getB.body.incident.seq + 1,
+      type: 'chat_message',
+      timestamp: Date.now(),
+      payload: {
+        id: 'msg_legacy_dm',
+        eventId: 'evt-legacy-dm',
+        fromParticipantId: bobId,
+        toParticipantId: charlieId,
+        text: 'legacy-bc-dm',
+      },
+    };
+    appendFileSync(logFile, `${JSON.stringify(legacyChat)}\n`, 'utf8');
+
+    const replayed = await startTestApp({ dataDir });
+    const getCharlieReplayed = await request(replayed.app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-c')
+      .query({ token: inviteToken });
+    expect(getCharlieReplayed.body.incident.messages.map((m: { text: string }) => m.text)).toEqual([
+      'group-bc',
+      'legacy-bc-dm',
+    ]);
+    const getDanaReplayed = await request(replayed.app.app)
+      .get(`/api/incidents/${incident.incidentId}`)
+      .set('x-session-id', 'sess-d')
+      .query({ token: inviteToken });
+    expect(JSON.stringify(getDanaReplayed.body.incident.messages)).not.toContain('legacy-bc-dm');
+
+    sockA.disconnect();
+    sockB.disconnect();
+    sockC.disconnect();
+    sockD.disconnect();
+  });
 });
