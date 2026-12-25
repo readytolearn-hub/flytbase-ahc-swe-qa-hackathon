@@ -184,6 +184,8 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .incident-drone-row:hover { background: var(--bg-level-2); }
 .incident-drone-row.selected { background: var(--bg-level-2); border-color: var(--primary-100); color: var(--text-1); }
 .incident-drone-detail { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 6px; border: 1px solid var(--outline-primary); background: var(--bg-level-2); }
+.incident-drone-warnings { display: flex; flex-wrap: wrap; gap: 6px; }
+.incident-warning-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--error-container); color: var(--error-50); }
 .incident-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
 .incident-detail-row { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--outline-primary); padding-bottom: 3px; }
 .incident-detail-row dt { color: var(--text-2); }

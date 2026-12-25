@@ -38,6 +38,7 @@ import {
   getLastTelemetryTimestamp,
   type FreshnessState,
 } from '../utils/freshness';
+import { getDroneWarnings } from '../utils/warnings';
 
 function isFullIncident(inc: Incident | EndedIncidentSummary): inc is Incident {
   return 'participants' in inc && Array.isArray(inc.participants);
@@ -539,6 +540,12 @@ export function IncidentPage() {
   const selectedDroneFreshness = selectedDrone
     ? getFreshness(getLastTelemetryTimestamp(selectedDroneData))
     : null;
+  const selectedDroneWarnings = selectedDrone
+    ? getDroneWarnings({
+        batteryPercent: selectedDroneData?.battery?.percent,
+        freshness: selectedDroneFreshness,
+      })
+    : [];
 
   const fmtNum = (v: number | undefined, unit: string, digits = 1): string =>
     typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(digits)}${unit}` : '—';
@@ -905,6 +912,15 @@ export function IncidentPage() {
                           </span>
                         )}
                       </div>
+                      {selectedDroneWarnings.length > 0 && (
+                        <div className="incident-drone-warnings" data-testid="drone-warnings">
+                          {selectedDroneWarnings.map((w) => (
+                            <span key={w} className="incident-warning-pill">
+                              {w}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <dl className="incident-detail-grid">
                         <div className="incident-detail-row">
                           <dt>Flight Status</dt>
