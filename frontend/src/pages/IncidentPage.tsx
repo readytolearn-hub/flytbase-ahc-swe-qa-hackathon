@@ -38,6 +38,7 @@ import {
   getLastTelemetryTimestamp,
   type FreshnessState,
 } from '../utils/freshness';
+import { parseMessageLinks } from '../utils/links';
 import { getDroneWarnings } from '../utils/warnings';
 
 function isFullIncident(inc: Incident | EndedIncidentSummary): inc is Incident {
@@ -1071,7 +1072,23 @@ export function IncidentPage() {
                           <div className="muted" style={{ fontSize: 10 }}>
                             {fromName} → {toLabel}
                           </div>
-                          <div>{msg.text}</div>
+                          <div className="incident-chat-text">
+                            {parseMessageLinks(msg.text).map((part, idx) =>
+                              part.kind === 'link' ? (
+                                <a
+                                  key={`${msg.id}-${idx}`}
+                                  className="incident-chat-link"
+                                  href={part.href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {part.value}
+                                </a>
+                              ) : (
+                                <span key={`${msg.id}-${idx}`}>{part.value}</span>
+                              ),
+                            )}
+                          </div>
                         </li>
                       );
                     })}

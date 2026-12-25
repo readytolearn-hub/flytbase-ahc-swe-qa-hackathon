@@ -194,8 +194,10 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .incident-collab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .incident-chat-box, .incident-pin-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 6px; border: 1px solid var(--outline-primary); background: var(--bg-level-2); min-width: 0; }
 .incident-chat-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; font-size: 12px; }
-.incident-chat-row { padding: 6px 8px; border-radius: 6px; background: var(--bg-default); border: 1px solid var(--outline-primary); }
+.incident-chat-row { padding: 6px 8px; border-radius: 6px; background: var(--bg-default); border: 1px solid var(--outline-primary); overflow-wrap: anywhere; word-break: break-word; }
 .incident-chat-row.direct { border-color: var(--primary-100); }
+.incident-chat-text { overflow-wrap: anywhere; word-break: break-word; }
+.incident-chat-link { color: var(--primary-100); text-decoration: underline; overflow-wrap: anywhere; word-break: break-all; }
 .incident-inline-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .incident-inline-form .incident-input { flex: 1 1 120px; width: auto; }
 .incident-recipients { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; font-size: 11px; color: var(--text-2); }
