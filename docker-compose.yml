@@ -28,6 +28,13 @@ services:
       VIDEO_WHEP_PUBLIC_URL: ${WHEP_URL:-http://localhost:8889}
       VIDEO_AUTOSTART: ${VIDEO_AUTOSTART:-true}
       VIDEO_SAMPLE_FILES: ${VIDEO_SAMPLE_FILES:-/samples/sample-1.mp4,/samples/sample-2.mp4,/samples/sample-3.mp4,/samples/sample-4.mp4}
+      BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
+      BUG_END_KEEPS_ACCESS: ${BUG_END_KEEPS_ACCESS:-false}
+      BUG_NONOWNER_END: ${BUG_NONOWNER_END:-false}
+      BUG_PIN_DUPLICATE: ${BUG_PIN_DUPLICATE:-false}
+      BUG_HISTORY_ORDER: ${BUG_HISTORY_ORDER:-false}
+    volumes:
+      - ./backend/data:/app/backend/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/health"]
       interval: 5s
@@ -82,4 +89,8 @@ services:
       MAP_TILES: ${MAP_TILES:-google}
       MAP_TERRAIN: ${MAP_TERRAIN:-world}
       CESIUM_ION_TOKEN: ${CESIUM_ION_TOKEN:-}
+      VITE_BUG_DUPLICATE_JOIN: ${BUG_DUPLICATE_JOIN:-false}
+      VITE_BUG_STALE_AS_LIVE: ${BUG_STALE_AS_LIVE:-false}
+      VITE_BUG_FROZEN_VIDEO_LIVE: ${BUG_FROZEN_VIDEO_LIVE:-false}
+      VITE_BUG_DRONE_SWAP: ${BUG_DRONE_SWAP:-false}
     restart: unless-stopped

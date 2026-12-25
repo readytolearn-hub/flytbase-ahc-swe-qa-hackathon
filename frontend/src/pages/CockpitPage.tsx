@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { DEVICES_TOPIC } from '@cockpit/protocol';
 import type { DeviceInfo } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
@@ -42,6 +43,9 @@ export function CockpitPage() {
         <div className="brand">FlytBase Cockpit</div>
         <div className="top-right">
           <SocketBadge />
+          <Link className="dashboard-link" to="/incident/new">
+            Incidents →
+          </Link>
           <a className="dashboard-link" href={`${config.apiUrl}/dashboard`} target="_blank" rel="noreferrer">
             Control panel →
           </a>

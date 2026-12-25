@@ -8,6 +8,8 @@ import { controlRouter } from './control/router.js';
 import { FaultController } from './control/faults.js';
 import { SimClient } from './control/sim-client.js';
 import { VideoController } from './control/video.js';
+import { incidentRouter } from './incidents/router.js';
+import { IncidentStore } from './incidents/store.js';
 import { RetainedStore } from './socket/retained.js';
 import { attachSocket } from './socket/server.js';
 
@@ -20,15 +22,31 @@ export interface AppOptions {
   videoRtspInternal: string;
   videoWhepPublicUrl: string;
   videoSampleFiles: string[];
+  incidentDataDir?: string;
+  bugDuplicateJoin?: boolean;
+  bugEndKeepsAccess?: boolean;
+  bugNonownerEnd?: boolean;
+  bugPinDuplicate?: boolean;
+  bugHistoryOrder?: boolean;
 }
 
-const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const backendRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const publicDir = join(backendRoot, 'public');
+const defaultIncidentDataDir = join(backendRoot, 'data');
 
 export function createApp(opts: AppOptions) {
   const app = express();
   const httpServer = createServer(app);
   const retained = new RetainedStore();
   const sim = new SimClient(opts.simUrl);
+  const incidents = new IncidentStore({
+    dataDir: opts.incidentDataDir ?? defaultIncidentDataDir,
+    bugDuplicateJoin: opts.bugDuplicateJoin,
+    bugEndKeepsAccess: opts.bugEndKeepsAccess,
+    bugNonownerEnd: opts.bugNonownerEnd,
+    bugPinDuplicate: opts.bugPinDuplicate,
+    bugHistoryOrder: opts.bugHistoryOrder,
+  });
   const startedAt = Date.now();
   let simConnected = false;
   let faults: FaultController | undefined;
@@ -48,6 +66,9 @@ export function createApp(opts: AppOptions) {
       simConnected = connected;
     },
     faults: () => faults,
+    verifyIncidentAccess: (incidentId, token) => incidents.verifyAccess(incidentId, token),
+    resolveIncidentParticipant: (incidentId, sessionId) =>
+      incidents.participantIdForSession(incidentId, sessionId),
   });
 
   const video = new VideoController({
@@ -92,10 +113,20 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use('/api/control', controlRouter(sim, video, faults));
+  app.use(
+    '/api/incidents',
+    incidentRouter({
+      store: incidents,
+      broadcastEvent: hub.broadcastIncidentEvent,
+      emitToParticipants: hub.emitIncidentEventToParticipants,
+      closeRoom: hub.closeIncidentRoom,
+      bugEndKeepsAccess: opts.bugEndKeepsAccess,
+    }),
+  );
 
   app.get('/dashboard', (_req, res) => res.sendFile(join(publicDir, 'dashboard.html')));
   app.use('/dashboard', express.static(publicDir));
   app.get('/', (_req, res) => res.redirect('/dashboard'));
 
-  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults };
+  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults, incidents };
 }

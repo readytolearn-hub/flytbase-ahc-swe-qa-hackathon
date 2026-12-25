@@ -3,7 +3,18 @@ export type MapTerrain = 'world' | 'flat';
 
 declare global {
   interface Window {
-    __config?: { apiUrl?: string; whepUrl?: string; orgId?: string; mapTiles?: string; mapTerrain?: string; ionToken?: string };
+    __config?: {
+      apiUrl?: string;
+      whepUrl?: string;
+      orgId?: string;
+      mapTiles?: string;
+      mapTerrain?: string;
+      ionToken?: string;
+      bugDuplicateJoin?: string;
+      bugStaleAsLive?: string;
+      bugFrozenVideoLive?: string;
+      bugDroneSwap?: string;
+    };
   }
 }
 
@@ -26,4 +37,8 @@ export const config = {
   mapTerrain: asMapTerrain(w.mapTerrain ?? import.meta.env.VITE_MAP_TERRAIN),
   /** Optional Cesium ion token; empty uses the token bundled with CesiumJS. */
   ionToken: w.ionToken ?? import.meta.env.VITE_CESIUM_ION_TOKEN ?? '',
+  bugDuplicateJoin: (w.bugDuplicateJoin ?? import.meta.env.VITE_BUG_DUPLICATE_JOIN) === 'true',
+  bugStaleAsLive: (w.bugStaleAsLive ?? import.meta.env.VITE_BUG_STALE_AS_LIVE) === 'true',
+  bugFrozenVideoLive: (w.bugFrozenVideoLive ?? import.meta.env.VITE_BUG_FROZEN_VIDEO_LIVE) === 'true',
+  bugDroneSwap: (w.bugDroneSwap ?? import.meta.env.VITE_BUG_DRONE_SWAP) === 'true',
 };
