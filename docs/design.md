@@ -58,3 +58,7 @@ All default `false`, wired via `docker-compose.yml` and `.env.example`, and neve
 **Limitations:** `Unavailable` freshness is unit-tested only; tests and bugs were authored by the same person (mitigated by deriving invariants from requirements and never reading `BUG_` flags in tests); no accounts/auth (display-name join with invite token).
 
 **Next two weeks:** Build the planned items above, and have someone else plant unannounced bugs against the harness.
+
+## Conclusion Architecture
+
+![Final Architecture Diagram](architecture-final.svg)
