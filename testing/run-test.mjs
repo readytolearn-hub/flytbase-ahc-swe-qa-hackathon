@@ -577,6 +577,34 @@ async function main() {
       }
     }
 
+    // 3g. Mobile layout check at 375x740 (no horizontal overflow, chat controls visible, SVG map not collapsed)
+    record('mobile-layout', 'at 375x740: scrollWidth <= clientWidth + 1, chat input & send visible, SVG width > 100', 'setting viewport to 375x740');
+    const prevViewport = pageA.viewportSize() ?? { width: 1280, height: 720 };
+    try {
+      await pageA.setViewportSize({ width: 375, height: 740 });
+      const overflowMetrics = await pageA.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      if (overflowMetrics.scrollWidth > overflowMetrics.clientWidth + 1) {
+        record('mobile-layout', 'scrollWidth <= clientWidth + 1', overflowMetrics);
+        throw new Error(
+          `Horizontal overflow at 375px: scrollWidth=${overflowMetrics.scrollWidth} > clientWidth=${overflowMetrics.clientWidth}`,
+        );
+      }
+      await expect(pageA.getByLabel('Chat message')).toBeVisible({ timeout: TIMEOUT });
+      await expect(pageA.locator('[data-testid="incident-chat"] button[type="submit"]')).toBeVisible({
+        timeout: TIMEOUT,
+      });
+      const svgBox = await pageA.locator('.incident-svg').boundingBox();
+      if (!svgBox || svgBox.width <= 100) {
+        record('mobile-layout', '.incident-svg width > 100 at 375px', svgBox);
+        throw new Error(`Incident SVG map collapsed at 375px: ${JSON.stringify(svgBox)}`);
+      }
+    } finally {
+      await pageA.setViewportSize(prevViewport);
+    }
+
     // 4. Owner ends incident; Context C reloads and tries to join with a new name
     record('end-incident', 'incident shows ended state', 'clicking End Incident in Context A');
     await pageA.getByRole('button', { name: 'End Incident' }).click();

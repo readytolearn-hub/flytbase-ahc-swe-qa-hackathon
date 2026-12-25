@@ -210,8 +210,21 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 .freshness-unavailable { background: #000000; border: 1px solid var(--outline-secondary); }
 
 @media (max-width: 420px) {
+  .incident-shell .cockpit-top { flex-wrap: wrap; gap: 8px; padding: 0 12px; }
   .incident-main { padding: 12px; }
   .incident-card { max-width: 100%; padding: 12px; }
+  .incident-header { flex-wrap: wrap; gap: 8px; }
+  .incident-header h1,
+  .incident-header .muted,
+  .incident-chat-row,
+  .incident-drone-row,
+  .incident-timeline-row { overflow-wrap: anywhere; word-break: break-word; }
+  .incident-drone-row { flex-wrap: wrap; }
+  .incident-detail-grid { grid-template-columns: 1fr; }
+  .incident-inline-form { flex-direction: column; align-items: stretch; }
+  .incident-inline-form .incident-input,
+  .incident-inline-form .btn { width: 100%; min-width: 0; flex: 1 1 auto; }
+  .incident-timeline-row { grid-template-columns: auto auto 1fr; gap: 4px 6px; }
   .incident-actions { flex-direction: column; }
   .incident-actions .btn { width: 100%; text-align: center; }
 }
