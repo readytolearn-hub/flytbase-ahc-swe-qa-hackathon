@@ -468,7 +468,7 @@ export function IncidentPage() {
   const { now, socketConnected, getFreshness } = useFreshness();
 
   useEffect(() => {
-    if (!incidentId || !incident) return;
+    if (!incidentId || !incident || isEnded) return;
     socketClient.connect(config.apiUrl, config.orgId);
     const unsubscribe = socketClient.subscribe(DEVICES_TOPIC, (payload) => {
       if (Array.isArray(payload)) setDevices(payload as DeviceInfo[]);
@@ -482,11 +482,12 @@ export function IncidentPage() {
       unsubscribe();
       socketClient.disconnect();
     };
-  }, [incidentId, Boolean(incident), setDevices]);
+  }, [incidentId, Boolean(incident), isEnded, setDevices]);
 
-  useDeviceSubscriptions(incident ? devices : [], config.orgId);
+  useDeviceSubscriptions(incident && !isEnded ? devices : [], config.orgId);
 
   const droneMarkers = useMemo<MapMarker[]>(() => {
+    if (isEnded) return [];
     return devices
       .filter((d) => d.type === 'drone')
       .flatMap((d, idx) => {
@@ -504,7 +505,7 @@ export function IncidentPage() {
           },
         ];
       });
-  }, [devices, telemetryData, now, socketConnected]);
+  }, [isEnded, devices, telemetryData, now, socketConnected]);
 
   const mapMarkers = useMemo(() => {
     if (!fullIncident) return [];
@@ -875,9 +876,9 @@ export function IncidentPage() {
                   <div className="incident-legend">
                     <span>◆ Incident ({fullIncident.location.lat.toFixed(5)}, {fullIncident.location.lng.toFixed(5)})</span>
                     <span>● Participant</span>
-                    <span>▲ Drone ({droneMarkers.length})</span>
+                    {!isEnded && <span>▲ Drone ({droneMarkers.length})</span>}
                   </div>
-                  {droneMarkers.length > 0 && (
+                  {!isEnded && droneMarkers.length > 0 && (
                     <ul className="incident-drone-list">
                       {droneMarkers.map((d) => (
                         <li
@@ -898,7 +899,7 @@ export function IncidentPage() {
                       ))}
                     </ul>
                   )}
-                  {selectedDrone && (
+                  {!isEnded && selectedDrone && (
                     <section
                       className="incident-drone-detail"
                       data-testid="drone-detail-panel"

@@ -223,14 +223,13 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
   .incident-header h1,
   .incident-header .muted,
   .incident-chat-row,
-  .incident-drone-row,
-  .incident-timeline-row { overflow-wrap: anywhere; word-break: break-word; }
+  .incident-drone-row { overflow-wrap: anywhere; word-break: break-word; }
   .incident-drone-row { flex-wrap: wrap; }
   .incident-detail-grid { grid-template-columns: 1fr; }
   .incident-inline-form { flex-direction: column; align-items: stretch; }
   .incident-inline-form .incident-input,
   .incident-inline-form .btn { width: 100%; min-width: 0; flex: 1 1 auto; }
-  .incident-timeline-row { grid-template-columns: auto auto 1fr; gap: 4px 6px; }
+  .incident-timeline-row { display: flex; flex-wrap: wrap; gap: 2px 8px; overflow-wrap: normal; word-break: normal; }
   .incident-actions { flex-direction: column; }
   .incident-actions .btn { width: 100%; text-align: center; }
 }

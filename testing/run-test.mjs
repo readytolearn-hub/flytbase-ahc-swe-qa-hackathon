@@ -635,6 +635,14 @@ async function main() {
         record('mobile-layout', '.incident-svg width > 100 at 375px', svgBox);
         throw new Error(`Incident SVG map collapsed at 375px: ${JSON.stringify(svgBox)}`);
       }
+      const timelineHeights = await pageA
+        .locator('[data-testid="timeline-entry"]')
+        .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
+      const tallEntries = timelineHeights.filter((h) => h >= 150);
+      if (tallEntries.length > 0) {
+        record('mobile-layout', 'each timeline-entry height < 150px at 375px', timelineHeights);
+        throw new Error(`Timeline entry too tall at 375px (expected < 150px): ${JSON.stringify(timelineHeights)}`);
+      }
     } finally {
       await pageA.setViewportSize(prevViewport);
     }
@@ -650,6 +658,10 @@ async function main() {
     record('timeline-owner-ended-readonly', 'owner sees read-only seq-ordered timeline after end with actions hidden', 'reloading Context A after end');
     await pageA.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
     await expect(pageA.locator('[data-testid="incident-timeline"]')).toBeVisible({ timeout: TIMEOUT });
+    await expect(pageA.locator('[data-testid="drone-detail-panel"]')).toHaveCount(0);
+    await expect(pageA.locator('video')).toHaveCount(0);
+    await expect(pageA.locator('[data-testid="drone-marker"]')).toHaveCount(0);
+    await expect(pageA.locator('.incident-drone-list')).toHaveCount(0);
     await expect(pageA.getByRole('button', { name: 'Send' })).toHaveCount(0);
     await expect(pageA.getByRole('button', { name: 'Place pin' })).toHaveCount(0);
     await expect(pageA.getByRole('button', { name: 'Leave' })).toHaveCount(0);
